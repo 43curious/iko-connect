@@ -1,9 +1,65 @@
-import { NODE_TYPES, templateSignal } from '../../nodes/NodeTypes';
-import type { SignalType } from '../../types/graph';
+import { NODE_TYPES, recognizedLayout, templateSignal } from '../../nodes/NodeTypes';
+import type { NodeTemplate } from '../../nodes/NodeTypes';
+import { portSide } from '../canvas/geometry';
+import { moveGroups } from '../ports/portGroups';
+import type { Columns, GroupMove } from '../ports/portGroups';
+import type { Node, Port, SignalType } from '../../types/graph';
 
-export type LibraryPortGroup = { type: string; amount: number; signalType?: SignalType; position?: 'left' | 'right' | 'top' | 'bottom' };
-export type LibraryPreset = { id: string; label: string; category: string; emoji?: string; manualUrl?: string; inputGroups: LibraryPortGroup[]; outputGroups: LibraryPortGroup[]; bidirectionalGroups?: LibraryPortGroup[]; templateId?: string };
+export type LibraryPortGroup = { type: string; amount: number; signalType?: SignalType; position?: 'left' | 'right' | 'top' | 'bottom'; groupId?: string };
+export type LibraryPreset = { id: string; label: string; category: string; emoji?: string; manualUrl?: string; inputGroups: LibraryPortGroup[]; outputGroups: LibraryPortGroup[]; bidirectionalGroups?: LibraryPortGroup[]; templateId?: string; layout?: Node['layout'] };
 export type CategoryCatalog = { sections: string[]; assignments: Record<string, string>; categoryOrder: string[]; deletedCategories: string[] };
+
+export const templateGroups = (labels: string[]): LibraryPortGroup[] => labels.map(label => {
+  const match = label.match(/^(.*?)(\d+)-(\d+)(.*)$/);
+  const type = match ? `${match[1]}${match[4]}`.replace(/\s{2,}/g, ' ').trim() : label;
+  return { type, amount: match ? Number(match[3]) - Number(match[2]) + 1 : 1, signalType: templateSignal(type) };
+});
+
+export const normalizePreset = (preset: LibraryPreset): LibraryPreset => {
+  const layout = recognizedLayout(preset.layout, preset.category, preset.templateId ?? preset.id);
+  const normalize = (groups: LibraryPortGroup[] = []) => groups.map(group => ({ ...group, signalType: group.signalType ?? templateSignal(group.type) }));
+  const inputGroups = normalize(preset.inputGroups), outputGroups = normalize(preset.outputGroups), bidirectionalGroups = normalize(preset.bidirectionalGroups);
+  return { ...preset, category: preset.category || 'Custom', layout,
+    // Patch groups with an explicit face retain the capability chosen in the editor.
+    inputGroups: layout === 'patchbay' ? inputGroups.filter(group => group.position) : inputGroups,
+    outputGroups: layout === 'patchbay' ? outputGroups.filter(group => group.position) : outputGroups,
+    bidirectionalGroups: layout === 'patchbay' ? [...inputGroups.filter(group => !group.position).map(group => ({ ...group, position: 'left' as const })), ...outputGroups.filter(group => !group.position).map(group => ({ ...group, position: 'right' as const })), ...bidirectionalGroups] : bidirectionalGroups,
+  };
+};
+
+export type LibraryEditorGroup = LibraryPortGroup & { side: Port['side'] };
+export const presetColumns = (preset: LibraryPreset): Columns<LibraryEditorGroup> => {
+  const all: LibraryEditorGroup[] = [...preset.inputGroups.map(group => ({ ...group, side: 'input' as const })), ...preset.outputGroups.map(group => ({ ...group, side: 'output' as const })), ...(preset.bidirectionalGroups ?? []).map(group => ({ ...group, side: 'bidirectional' as const }))];
+  return { input: all.filter(group => portSide(group, preset.layout) === 'input'), output: all.filter(group => portSide(group, preset.layout) === 'output') };
+};
+export const withPresetColumns = (preset: LibraryPreset, columns: Columns<LibraryEditorGroup>): LibraryPreset => {
+  const all = [...columns.input, ...columns.output];
+  const stored = (side: Port['side']) => all.filter(group => group.side === side).map(({ side: _side, ...group }) => group);
+  return { ...preset, inputGroups: stored('input'), outputGroups: stored('output'), bidirectionalGroups: stored('bidirectional') };
+};
+
+export const movePresetGroup = (preset: LibraryPreset, move: GroupMove): { preset: LibraryPreset; index: number } | string | undefined => {
+  const columns = presetColumns(preset);
+  if (preset.layout === 'ethernet-switch' && columns[move.from.side]?.[move.from.index]?.signalType === 'ethernet' && move.to.side === 'input') return 'Ethernet connectors always stay on the bottom.';
+  const proposed = moveGroups(columns, move, preset.layout);
+  if (proposed === columns) return undefined;
+  const target = proposed[move.to.side];
+  const requestedIndex = move.to.boundary - (move.from.side === move.to.side && move.from.index < move.to.boundary ? 1 : 0);
+  const incoming = target[requestedIndex];
+  // ponytail: preserve existing preset capability blocks; mixed interleaving needs explicit order metadata.
+  const legacyCapabilityBlockRank = (side: Port['side']) => side === 'input' ? 0 : side === 'output' ? 1 : 2;
+  if (move.from.side === move.to.side && target.some((group, index) => index > 0 && legacyCapabilityBlockRank(group.side) < legacyCapabilityBlockRank(target[index - 1].side)))
+    return 'Saved presets keep groups in input, output, then bidirectional capability blocks; reorder within a block or move to another column.';
+  const index = target.filter(group => legacyCapabilityBlockRank(group.side) < legacyCapabilityBlockRank(incoming.side)).length
+    + target.slice(0, requestedIndex).filter(group => group.side === incoming.side).length;
+  return { preset: withPresetColumns(preset, proposed), index };
+};
+
+export const presetFromTemplate = (template: NodeTemplate): LibraryPreset => normalizePreset({
+  id: crypto.randomUUID(), templateId: template.id, label: template.label, category: template.category, emoji: template.icon, layout: template.layout,
+  inputGroups: templateGroups(template.defaultInputs), outputGroups: templateGroups(template.defaultOutputs),
+  bidirectionalGroups: templateGroups(template.defaultBidirectional ?? []).map(group => ({ ...group, position: template.layout === 'ethernet-switch' ? 'bottom' : 'left' })),
+});
 
 export const COMPONENTS_KEY = 'audiopatch-components';
 export const HIDDEN_KEY = 'audiopatch-hidden-components';
@@ -22,12 +78,7 @@ const array = <T>(key: string): T[] => {
 };
 
 export const loadLibrary = () => {
-  const presets = array<LibraryPreset>(COMPONENTS_KEY).map(preset => ({
-    ...preset, category: preset.category || 'Custom',
-    inputGroups: (preset.inputGroups ?? []).map(group => ({ ...group, signalType: group.signalType ?? templateSignal(group.type) })),
-    outputGroups: (preset.outputGroups ?? []).map(group => ({ ...group, signalType: group.signalType ?? templateSignal(group.type) })),
-    bidirectionalGroups: (preset.bidirectionalGroups ?? []).map(group => ({ ...group, signalType: group.signalType ?? templateSignal(group.type) })),
-  }));
+  const presets = array<LibraryPreset>(COMPONENTS_KEY).map(normalizePreset);
   const hidden = array<string>(HIDDEN_KEY);
   let categories = defaultCategoryCatalog();
   try {
@@ -43,7 +94,7 @@ export const loadLibrary = () => {
 };
 
 export const saveLibrary = (presets: LibraryPreset[], hidden: string[], categories: CategoryCatalog) => {
-  localStorage.setItem(COMPONENTS_KEY, JSON.stringify(presets));
+  localStorage.setItem(COMPONENTS_KEY, JSON.stringify(presets.map(normalizePreset)));
   localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
   localStorage.setItem(CATEGORY_KEY, JSON.stringify(categories));
   window.dispatchEvent(new Event('audiopatch-components-changed'));

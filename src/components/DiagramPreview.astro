@@ -1,0 +1,64 @@
+<svg class="diagram-preview" viewBox="0 0 680 400" fill="none" aria-hidden="true" focusable="false">
+  <rect class="room studio" x="24" y="48" width="246" height="318" rx="12" />
+  <rect class="room control" x="394" y="48" width="262" height="318" rx="12" />
+  <text class="room-label" x="40" y="71">Studio</text>
+  <text class="room-label" x="410" y="71">Control room</text>
+  <path class="cable audio" d="M236 139 H308 V150 H430 M236 165 H296 V176 H430" />
+  <path class="cable video" d="M236 288 H350 V232 H606 V201 H582" />
+  <path class="cable network" d="M158 198 V228 H326 V378 H410 V268 H456 V286 M498 215 V250 H514 V286" />
+  <g class="device">
+    <rect class="device-body" x="56" y="103" width="180" height="95" rx="6" />
+    <path class="device-header" d="M62 103 H230 Q236 103 236 109 V128 H56 V109 Q56 103 62 103" fill="#1565c0" />
+    <text class="device-name" x="68" y="119">Audio console</text>
+    <text class="port-label" x="68" y="151">Analog inputs</text>
+    <text class="port-label" x="224" y="143" text-anchor="end">Out 1</text>
+    <text class="port-label" x="224" y="169" text-anchor="end">Out 2</text>
+    <circle class="port audio" cx="236" cy="139" r="4" />
+    <circle class="port audio" cx="236" cy="165" r="4" />
+    <circle class="port network" cx="158" cy="198" r="4" />
+  </g>
+  <g class="device">
+    <rect class="device-body" x="56" y="252" width="180" height="70" rx="6" />
+    <path d="M62 252 H230 Q236 252 236 258 V277 H56 V258 Q56 252 62 252" fill="#b71c1c" />
+    <text class="device-name" x="68" y="269">Broadcast camera</text>
+    <text class="port-label" x="224" y="302" text-anchor="end">SDI out</text>
+    <circle class="port video" cx="236" cy="288" r="4" />
+  </g>
+  <g class="device">
+    <rect class="device-body" x="430" y="115" width="152" height="100" rx="6" />
+    <path d="M436 115 H576 Q582 115 582 121 V140 H430 V121 Q430 115 436 115" fill="#6a1b9a" />
+    <text class="device-name" x="442" y="132">Audio / video interface</text>
+    <text class="port-label" x="442" y="154">In 1</text>
+    <text class="port-label" x="442" y="180">In 2</text>
+    <text class="port-label" x="570" y="205" text-anchor="end">SDI</text>
+    <circle class="port audio" cx="430" cy="150" r="4" />
+    <circle class="port audio" cx="430" cy="176" r="4" />
+    <circle class="port video" cx="582" cy="201" r="4" />
+    <circle class="port network" cx="498" cy="215" r="4" />
+  </g>
+  <g class="device">
+    <rect class="device-body" x="430" y="286" width="152" height="60" rx="6" />
+    <path d="M430 321 H582 V340 Q582 346 576 346 H436 Q430 346 430 340 Z" fill="#006064" />
+    <text class="device-name" x="442" y="338">Ethernet switch</text>
+    <text class="port-label" x="445" y="310">ETH 1</text>
+    <text class="port-label" x="502" y="310">ETH 2</text>
+    <circle class="port network" cx="456" cy="286" r="4" />
+    <circle class="port network" cx="514" cy="286" r="4" />
+  </g>
+</svg>
+
+<style>
+  .diagram-preview { display: block; width: 100%; height: 100%; }
+  .room { stroke-dasharray: 6 5; stroke-width: 1; }
+  .studio { fill: #c7d2fe; fill-opacity: .2; stroke: #818cf8; stroke-opacity: .55; }
+  .control { fill: #bbf7d0; fill-opacity: .18; stroke: #4ade80; stroke-opacity: .55; }
+  .room-label { fill: #64748b; font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .cable { stroke-width: 2; stroke-linejoin: round; }
+  .audio { stroke: #f59e0b; }
+  .video { stroke: #3b82f6; }
+  .network { stroke: #06b6d4; }
+  .device-body { fill: white; stroke: #cbd5e1; }
+  .device-name { fill: white; font: 600 10px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .port-label { fill: #64748b; font: 9px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .port { fill: white; stroke-width: 1.8; }
+</style>

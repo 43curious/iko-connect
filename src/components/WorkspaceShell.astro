@@ -1,0 +1,37 @@
+---
+import type { AuthSession } from '../server/auth';
+import { FolderOpen, Library, ArrowLeft, LogOut } from 'lucide-react';
+import { buttonVariants } from './ui/button';
+import '../styles/design-system.css';
+import '../styles/workspace.css';
+import '../styles/dashboard.css';
+interface Props { title: string; section: 'projects' | 'library'; session: AuthSession; returnTo?: string; }
+const { title, section, session, returnTo } = Astro.props;
+const mainId = section === 'projects' ? 'projects' : 'library';
+const initials = session.user.displayName.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase();
+---
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex,nofollow" /><meta name="theme-color" content="#ffffff" /><link rel="icon" href={`${import.meta.env.BASE_URL}favicon.svg`} type="image/svg+xml" /><title>{title} — Iko Connect</title></head>
+  <body>
+    <a class="skip-link" href={`#${mainId}`}>Skip to content</a>
+    <header class="dashboard-header">
+      <a class="ui-brand" href="/"><span class="ui-mark" aria-hidden="true"><i></i><i></i><i></i></span>Iko Connect</a>
+      <span class="header-location">Workspace <span aria-hidden="true">/</span> {section === 'projects' ? 'Projects' : 'Library'}</span>
+      <div class="account-menu">
+        {returnTo && <a class={buttonVariants({ variant: 'outline', size: 'sm' })} href={returnTo}><ArrowLeft size={14} />{returnTo === '/app/' ? 'Projects' : 'Back to project'}</a>}
+        <span class="avatar" title={session.user.displayName}>{initials}</span>
+        <div><b>{session.user.displayName}</b><small>{session.user.email}</small></div>
+        <form action="/app/" method="post"><input type="hidden" name="csrf" value={session.csrfToken} /><input type="hidden" name="action" value="logout" /><button data-slot="button" class={buttonVariants({ variant: 'ghost', size: 'sm' })}><LogOut size={14} /><span>Sign out</span></button></form>
+      </div>
+    </header>
+    <div class="workspace-layout">
+      <aside class="workspace-sidebar" aria-label="Workspace">
+        <p class="sidebar-label">Workspace</p>
+        <nav aria-label="Workspace navigation"><a href="/app/" aria-current={section === 'projects' ? 'page' : undefined}><FolderOpen size={16} />Projects</a><a href="/app/library/" aria-current={section === 'library' ? 'page' : undefined}><Library size={16} />Component library</a></nav>
+        <div class="sidebar-note"><b>Personal workspace</b><p>Projects are private to your account.</p></div>
+      </aside>
+      <main class="dashboard-shell" id={mainId}><slot /></main>
+    </div>
+  </body>
+</html>

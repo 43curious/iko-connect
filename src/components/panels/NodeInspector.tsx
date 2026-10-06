@@ -1,104 +1,84 @@
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { CATEGORY_COLORS, SIGNAL_TYPES } from '../../nodes/NodeTypes';
+import { CATEGORY_COLORS, recognizedLayout } from '../../nodes/NodeTypes';
+import PortGroupEditor from '../ports/PortGroupEditor';
+import { compact, groupPlacement, liveGroupsBySide, moveLivePorts } from '../ports/portGroups';
+import type { LivePortGroup as PortGroup } from '../ports/portGroups';
+import { withPresetColumns } from '../library/libraryCatalog';
 import { useCanvasStore } from '../../store/canvasStore';
 import { hasEthernetPort } from '../../types/graph';
-import type { Port, SignalType } from '../../types/graph';
-
-type PortGroup = { side: Port['side']; type: string; amount: number; signalType: SignalType; ids: string[]; aliases: (string[] | undefined)[]; groupId?: string; position?: Port['position']; before?: string; after?: string };
+import type { Port } from '../../types/graph';
+import { Button } from '../ui/button';
+import { Input } from '../ui/input';
+import { NativeSelect } from '../ui/native-select';
+import { Textarea } from '../ui/textarea';
+import { ChevronDown, Save, Trash2 } from 'lucide-react';
 
 const COMPONENTS_KEY = 'audiopatch-components';
-const compact = (s: string) => s.replace(/\s{2,}/g, ' ').trim();
-const portInfo = (label: string) => {
-  const m = label.match(/^(.*\s)\d+(\D*)$/);
-  return m ? { type: compact(`${m[1]}${m[2]}`), before: m[1], after: m[2] } : { type: label };
-};
-const portGroups = (ports: Port[]) => Object.values(ports.reduce<Record<string, PortGroup>>((a, p) => {
-  const info = portInfo(p.label), key = `${p.side}:${p.position ?? ''}:${p.groupId ?? info.type}:${p.signalType}`;
-  (a[key] ??= { ...info, side: p.side, position: p.position, amount: 0, signalType: p.signalType, ids: [], aliases: [], groupId: p.groupId }).amount++;
-  a[key].ids.push(p.id); a[key].aliases.push(p.aliases);
-  return a;
-}, {}));
-const labelFor = (g: PortGroup, i: number) => g.before && compact(`${g.before}${g.after ?? ''}`) === g.type ? `${g.before}${i + 1}${g.after ?? ''}` : g.amount === 1 ? (g.type || 'PORT') : `${g.type || 'PORT'} ${i + 1}`;
-const buildPorts = (groups: PortGroup[]): Port[] => groups.flatMap(g => Array.from({ length: Math.max(0, g.amount) }, (_, i) => ({ id: g.ids[i] ?? crypto.randomUUID(), label: labelFor(g, i), side: g.side, position: g.position, signalType: g.signalType, aliases: g.aliases[i], groupId: g.groupId })));
+const labelFor = (group: PortGroup, index: number) => group.before && compact(`${group.before}${group.after ?? ''}`) === group.type ? `${group.before}${index + 1}${group.after ?? ''}` : group.amount === 1 ? (group.type || 'PORT') : `${group.type || 'PORT'} ${index + 1}`;
+const buildPorts = (groups: PortGroup[]): Port[] => groups.flatMap(group => Array.from({ length: Math.max(0, group.amount) }, (_, index) => ({ id: group.ids[index] ?? crypto.randomUUID(), label: labelFor(group, index), side: group.side, position: group.position, signalType: group.signalType, aliases: group.aliases[index], groupId: group.groupId })));
 
 export default function NodeInspector({ categories }: { categories: string[] }) {
   const selectedNodeId = useCanvasStore(state => state.selectedNodeId);
-  const node = useCanvasStore(useShallow(state => {
-    const selected = state.nodes.find(item => item.id === selectedNodeId);
-    return selected ? {
-      id: selected.id, label: selected.label, category: selected.category, headerColor: selected.headerColor,
-      catalogId: selected.catalogId, ports: selected.ports, space: selected.space, vlanIds: selected.vlanIds, notes: selected.notes,
-    } : null;
-  }));
-  const updateNode = useCanvasStore(state => state.updateNode);
-  const deleteNode = useCanvasStore(state => state.deleteNode);
-  const beginTransaction = useCanvasStore(state => state.beginTransaction);
-  const commitTransaction = useCanvasStore(state => state.commitTransaction);
-  const portLayer = useCanvasStore(state => state.portLayer);
-  const setPortLayer = useCanvasStore(state => state.setPortLayer);
-  const spaces = useCanvasStore(state => state.spaces);
-  const vlans = useCanvasStore(state => state.vlans);
-  const setNodeVlanAssignment = useCanvasStore(state => state.setNodeVlanAssignment);
+  const node = useCanvasStore(useShallow(state => { const selected = state.nodes.find(item => item.id === selectedNodeId); return selected ? { id: selected.id, label: selected.label, category: selected.category, headerColor: selected.headerColor, catalogId: selected.catalogId, layout: selected.layout, ports: selected.ports, space: selected.space, vlanIds: selected.vlanIds, notes: selected.notes } : null; }));
+  const updateNode = useCanvasStore(state => state.updateNode), deleteNode = useCanvasStore(state => state.deleteNode);
+  const beginTransaction = useCanvasStore(state => state.beginTransaction), commitTransaction = useCanvasStore(state => state.commitTransaction);
+  const portLayer = useCanvasStore(state => state.portLayer), setPortLayer = useCanvasStore(state => state.setPortLayer);
+  const spaces = useCanvasStore(state => state.spaces), vlans = useCanvasStore(state => state.vlans), setNodeVlanAssignment = useCanvasStore(state => state.setNodeVlanAssignment);
   useEffect(() => () => useCanvasStore.getState().commitTransaction(), [selectedNodeId]);
+  const layout = node ? recognizedLayout(node.layout, node.category, node.catalogId) : undefined;
+  const groups = useMemo(() => liveGroupsBySide(node?.ports ?? [], layout), [node?.ports, layout]);
   if (!node) return null;
-  const inputGroups = portGroups(node.ports.filter(p => p.side === 'input'));
-  const outputGroups = portGroups(node.ports.filter(p => p.side === 'output'));
-  const bidirectionalGroups = portGroups(node.ports.filter(p => p.side === 'bidirectional'));
-  const nameLayers = Math.max(1, portLayer, ...node.ports.map(port => (port.aliases?.length ?? 0) + 1));
-  const applyGroups = (side: Port['side'], groups: PortGroup[]) => updateNode(node.id, { ports: [...node.ports.filter(p => p.side !== side), ...buildPorts(groups)] });
-  const moveGroup = (side: Port['side'], groups: PortGroup[], from: number, to: number) => {
-    const next = [...groups], [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    applyGroups(side, next);
+  const nameLayers = Math.min(10, Math.max(1, portLayer, ...node.ports.map(port => (port.aliases?.length ?? 0) + 1)));
+  const replaceGroup = (group: PortGroup | undefined, replacement: PortGroup[] = []) => {
+    const ids = new Set(group?.ids ?? []), inserted = buildPorts(replacement);
+    const first = group ? node.ports.findIndex(port => ids.has(port.id)) : node.ports.length;
+    const ports = node.ports.filter(port => !ids.has(port.id));
+    ports.splice(Math.max(0, first), 0, ...inserted);
+    updateNode(node.id, { ports });
   };
-  const patchAlias = (id: string, value: string) => updateNode(node.id, { ports: node.ports.map(p => p.id === id ? { ...p, aliases: Object.assign([...(p.aliases ?? [])], { [portLayer - 1]: value }) } : p) });
+  const patchAlias = (id: string, value: string) => updateNode(node.id, { ports: node.ports.map(port => port.id === id ? { ...port, aliases: Object.assign([...(port.aliases ?? [])], { [portLayer - 1]: value }) } : port) });
   const savePreset = () => {
     const saved = JSON.parse(localStorage.getItem(COMPONENTS_KEY) ?? '[]') as { label: string; category?: string }[];
-    const preset = { id: crypto.randomUUID(), label: node.label, category: node.category || 'Custom', inputGroups, outputGroups, bidirectionalGroups };
-    localStorage.setItem(COMPONENTS_KEY, JSON.stringify([...saved.filter(x => x.label !== preset.label || (x.category || 'Custom') !== preset.category), preset]));
-    updateNode(node.id, { catalogId: preset.id });
-    window.dispatchEvent(new Event('audiopatch-components-changed'));
+    const preset = withPresetColumns({ id: crypto.randomUUID(), label: node.label, category: node.category || 'Custom', layout, inputGroups: [], outputGroups: [] }, groups);
+    localStorage.setItem(COMPONENTS_KEY, JSON.stringify([...saved.filter(item => item.label !== preset.label || (item.category || 'Custom') !== preset.category), preset]));
+    updateNode(node.id, { catalogId: preset.id }); window.dispatchEvent(new Event('audiopatch-components-changed'));
   };
 
-  return <section className="inspector" onFocusCapture={event => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) beginTransaction();
-  }} onBlurCapture={event => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) commitTransaction();
-  }}>
-    <label>Name<input value={node.label} onChange={e => updateNode(node.id, { label: e.target.value })} /></label>
-    <label>Port name overlay<select value={portLayer} onChange={event => setPortLayer(Number(event.target.value))}><option value={0}>Base port names</option>{Array.from({ length: nameLayers }, (_, index) => <option key={index + 1} value={index + 1}>Name layer {index + 1}</option>)}</select></label>
-    <label>Category<select value={node.category} onChange={e => updateNode(node.id, { category: e.target.value, headerColor: CATEGORY_COLORS[e.target.value] ?? CATEGORY_COLORS.Custom })}>{categories.map(category => <option key={category}>{category}</option>)}</select></label>
-    <label>Color<input type="color" value={node.headerColor} onChange={e => updateNode(node.id, { headerColor: e.target.value })} /></label>
-    <label>Space<select value={node.space ?? ''} onChange={e => updateNode(node.id, { space: e.target.value })}><option value="">No space</option>{spaces.map(x => <option key={x.name} value={x.name}>{x.name}</option>)}</select></label>
-    {hasEthernetPort(node) && <div className="vlan-assignments"><h3>VLANs</h3>{vlans.length ? [...vlans].sort((a, b) => a.tag - b.tag).map(vlan => <label key={vlan.id}><input type="checkbox" checked={node.vlanIds?.includes(vlan.id) ?? false} onChange={event => setNodeVlanAssignment(node.id, vlan.id, event.target.checked)} /><span className="vlan-swatch" style={{ background: vlan.color }} />VLAN {vlan.tag} · {vlan.name}</label>) : <p className="empty-state">Create a VLAN in Project to assign this networked component.</p>}</div>}
-    <h3>Ports</h3>
-    <b>Inputs</b>{inputGroups.map((g, i) => <div className="port-edit" key={`input-${i}`} onDragOver={e => e.preventDefault()} onDrop={e => moveGroup('input', inputGroups, Number(e.dataTransfer.getData('text/plain')), i)}>
-      <span className="drag-handle" draggable onDragStart={e => e.dataTransfer.setData('text/plain', String(i))}>↕</span>
-      <input value={g.type} onChange={e => applyGroups('input', inputGroups.map((x, n) => n === i ? { ...x, type: e.target.value } : x))} />
-      <input type="number" min="0" value={g.amount} onChange={e => applyGroups('input', inputGroups.map((x, n) => n === i ? { ...x, amount: Number(e.target.value) } : x))} />
-      <select value={g.signalType} onChange={e => applyGroups('input', inputGroups.map((x, n) => n === i ? { ...x, signalType: e.target.value as SignalType } : x))}>{Object.entries(SIGNAL_TYPES).map(([id, v]) => <option key={id} value={id}>{v.label}</option>)}</select>
-      <button onClick={() => applyGroups('input', inputGroups.filter((_, n) => n !== i))}>×</button>
-    </div>)}
-    <button onClick={() => applyGroups('input', [...inputGroups, { side: 'input', type: 'NEW INPUT', amount: 1, signalType: 'analog_audio', ids: [], aliases: [], groupId: crypto.randomUUID() }])}>+ input</button>
-    <b>Outputs</b>{outputGroups.map((g, i) => <div className="port-edit" key={`output-${i}`} onDragOver={e => e.preventDefault()} onDrop={e => moveGroup('output', outputGroups, Number(e.dataTransfer.getData('text/plain')), i)}>
-      <span className="drag-handle" draggable onDragStart={e => e.dataTransfer.setData('text/plain', String(i))}>↕</span>
-      <input value={g.type} onChange={e => applyGroups('output', outputGroups.map((x, n) => n === i ? { ...x, type: e.target.value } : x))} />
-      <input type="number" min="0" value={g.amount} onChange={e => applyGroups('output', outputGroups.map((x, n) => n === i ? { ...x, amount: Number(e.target.value) } : x))} />
-      <select value={g.signalType} onChange={e => applyGroups('output', outputGroups.map((x, n) => n === i ? { ...x, signalType: e.target.value as SignalType } : x))}>{Object.entries(SIGNAL_TYPES).map(([id, v]) => <option key={id} value={id}>{v.label}</option>)}</select>
-      <button onClick={() => applyGroups('output', outputGroups.filter((_, n) => n !== i))}>×</button>
-    </div>)}
-    <b>Bidirectional</b>{bidirectionalGroups.map((g, i) => <div className="port-edit bidirectional" key={`bidirectional-${i}`} onDragOver={e => e.preventDefault()} onDrop={e => moveGroup('bidirectional', bidirectionalGroups, Number(e.dataTransfer.getData('text/plain')), i)}>
-      <span className="drag-handle" draggable onDragStart={e => e.dataTransfer.setData('text/plain', String(i))}>↕</span>
-      <input value={g.type} onChange={e => applyGroups('bidirectional', bidirectionalGroups.map((x, n) => n === i ? { ...x, type: e.target.value } : x))} />
-      <input type="number" min="0" value={g.amount} onChange={e => applyGroups('bidirectional', bidirectionalGroups.map((x, n) => n === i ? { ...x, amount: Number(e.target.value) } : x))} />
-      <select value={g.signalType} onChange={e => applyGroups('bidirectional', bidirectionalGroups.map((x, n) => n === i ? { ...x, signalType: e.target.value as SignalType } : x))}>{Object.entries(SIGNAL_TYPES).map(([id, v]) => <option key={id} value={id}>{v.label}</option>)}</select>
-      <select aria-label="Port side" value={g.position ?? 'left'} onChange={e => applyGroups('bidirectional', bidirectionalGroups.map((x, n) => n === i ? { ...x, position: e.target.value as Port['position'] } : x))}><option value="left">Left</option><option value="right">Right</option><option value="top">Top</option><option value="bottom">Bottom</option></select>
-      <button onClick={() => applyGroups('bidirectional', bidirectionalGroups.filter((_, n) => n !== i))}>×</button>
-    </div>)}
-    <div className="toolbar-actions"><button onClick={() => applyGroups('output', [...outputGroups, { side: 'output', type: 'NEW OUTPUT', amount: 1, signalType: 'analog_audio', ids: [], aliases: [], groupId: crypto.randomUUID() }])}>+ output</button><button onClick={() => applyGroups('bidirectional', [...bidirectionalGroups, { side: 'bidirectional', position: 'left', type: 'ETHERNET', amount: 1, signalType: 'ethernet', ids: [], aliases: [], groupId: crypto.randomUUID() }])}>+ bidirectional</button><button onClick={savePreset}>Save as preset</button></div>
-    {portLayer > 0 && <div className="name-layer-editor"><h3>Name layer {portLayer}</h3><p>Set this component’s port names for the selected overlay.</p>{node.ports.map(p => <label className="alias-edit" key={p.id}>{p.label}<input placeholder={p.label} value={p.aliases?.[portLayer - 1] ?? ''} onChange={e => patchAlias(p.id, e.target.value)} /></label>)}</div>}
-    <label>Notes<textarea value={node.notes ?? ''} onChange={e => updateNode(node.id, { notes: e.target.value })} /></label>
-    <button className="danger" onClick={() => confirm('Delete this node?') && deleteNode(node.id)}>Delete node</button>
+  return <section key={node.id} className="inspector" aria-label="Component inspector" onFocusCapture={event => { if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) beginTransaction(); }} onBlurCapture={event => { if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) commitTransaction(); }}>
+    <div className="panel-heading"><h2>Component inspector</h2></div>
+    <div className="inspector-properties">
+      <div className="inspector-name-row">
+        <label>Name<Input maxLength={200} value={node.label} onChange={event => updateNode(node.id, { label: event.target.value })} /></label>
+        <label className="inspector-color"><span className="sr-only">Color</span><Input type="color" title="Component color" value={node.headerColor} onChange={event => updateNode(node.id, { headerColor: event.target.value })} /></label>
+      </div>
+      <div className="inspector-field-pair">
+        <label>Category<NativeSelect value={node.category} onChange={event => updateNode(node.id, { category: event.target.value, headerColor: CATEGORY_COLORS[event.target.value] ?? CATEGORY_COLORS.Custom })}>{categories.map(category => <option key={category}>{category}</option>)}</NativeSelect></label>
+        <label>Space<NativeSelect value={node.space ?? ''} onChange={event => updateNode(node.id, { space: event.target.value })}><option value="">No space</option>{spaces.map(space => <option key={space.name} value={space.name}>{space.name}</option>)}</NativeSelect></label>
+      </div>
+    </div>
+    <details className="inspector-section inspector-ports" open><summary><span>Ports</span><span className="inspector-section-meta">{node.ports.length}</span><ChevronDown aria-hidden="true" /></summary>
+      <PortGroupEditor key={node.id} compact layout={layout} groups={groups}
+        onMove={move => {
+          const state = useCanvasStore.getState();
+          const ports = moveLivePorts(state.nodes, state.edges, node.id, move, groups[move.from.side][move.from.index]?.ids ?? []);
+          if (typeof ports === 'string') return ports;
+          if (ports) { state.commitTransaction(); state.updateNode(node.id, { ports }); }
+        }}
+        onPatch={(side, index, patch) => {
+          const group = groups[side][index];
+          if (patch.side) {
+            const ids = new Set(group.ids);
+            commitTransaction();
+            updateNode(node.id, { ports: node.ports.map(port => ids.has(port.id) ? { ...port, side: patch.side!, position: patch.position ?? port.position } : port) });
+          } else replaceGroup(group, [{ ...group, ...patch }]);
+        }}
+        onAdd={side => replaceGroup(undefined, [{ ...groupPlacement(layout ? 'bidirectional' : side, side, layout), type: layout === 'ethernet-switch' && side === 'output' ? 'ETHERNET' : `NEW ${side.toUpperCase()}`, amount: 1, signalType: layout === 'ethernet-switch' && side === 'output' ? 'ethernet' : 'analog_audio', ids: [], aliases: [], groupId: crypto.randomUUID() }])}
+        onRemove={(side, index) => replaceGroup(groups[side][index])} />
+    </details>
+    <details className="inspector-section"><summary><span>Port name layers</span><span className="inspector-section-meta">{portLayer ? `Layer ${portLayer}` : 'Base names'}</span><ChevronDown aria-hidden="true" /></summary><div className="inspector-section-body"><label>Port name overlay<NativeSelect value={portLayer} onChange={event => setPortLayer(Number(event.target.value))}><option value={0}>Base port names</option>{Array.from({ length: nameLayers }, (_, index) => <option key={index + 1} value={index + 1}>Name layer {index + 1}</option>)}</NativeSelect></label>{portLayer > 0 && <div className="name-layer-editor">{node.ports.map(port => <label className="alias-edit" key={port.id}>{port.label}<Input maxLength={200} placeholder={port.label} value={port.aliases?.[portLayer - 1] ?? ''} onChange={event => patchAlias(port.id, event.target.value)} /></label>)}</div>}</div></details>
+    {hasEthernetPort(node) && <details className="inspector-section"><summary><span>VLAN assignments</span><span className="inspector-section-meta">{vlans.filter(vlan => node.vlanIds?.includes(vlan.id)).length} assigned</span><ChevronDown aria-hidden="true" /></summary><div className="inspector-section-body vlan-assignments">{vlans.length ? [...vlans].sort((a, b) => a.tag - b.tag).map(vlan => <label key={vlan.id}><input type="checkbox" checked={node.vlanIds?.includes(vlan.id) ?? false} onChange={event => setNodeVlanAssignment(node.id, vlan.id, event.target.checked)} /><span className="vlan-swatch" style={{ background: vlan.color }} />VLAN {vlan.tag} · {vlan.name}</label>) : <p className="empty-state">Create a VLAN in Project to assign this component.</p>}</div></details>}
+    <details className="inspector-section"><summary><span>Notes</span><span className="inspector-section-meta inspector-note-preview">{node.notes?.trim() || 'Add a note'}</span><ChevronDown aria-hidden="true" /></summary><div className="inspector-section-body"><label className="inspector-notes"><span className="sr-only">Notes</span><Textarea value={node.notes ?? ''} onChange={event => updateNode(node.id, { notes: event.target.value })} placeholder="Installation notes, locations, or references…" /></label></div></details>
+    <div className="inspector-actions"><Button variant="outline" size="sm" className="save-component-preset" onClick={savePreset}><Save />Save as preset</Button><Button variant="ghost" size="icon-sm" className="inspector-delete" aria-label="Delete component" title="Delete component" onClick={() => confirm('Delete this component?') && deleteNode(node.id)}><Trash2 /></Button></div>
   </section>;
 }

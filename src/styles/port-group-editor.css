@@ -1,0 +1,37 @@
+.port-group-editor { display: grid; gap: 12px; min-width: 0; container-type: inline-size; }
+.port-group-columns { display: grid; gap: 12px; min-width: 0; }
+.port-group-editor .port-group-help, .port-group-editor .port-group-empty, .port-group-editor .port-group-status { margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
+.port-group-editor .port-group-status:empty { display: none; }
+.port-group-editor .group-editor { min-width: 0; padding: 0; transition: background .12s; }
+.port-group-editor .group-editor + .group-editor { border-top: 1px solid var(--border); padding-top: 8px; }
+.port-group-editor .group-editor > header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.port-group-editor h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.port-group-editor h3 small { margin-left: 6px; color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
+.port-group-editor .port-group-target { background: var(--muted); box-shadow: inset 3px 0 var(--ring); }
+.port-group-editor .port-group-empty { display: grid; min-height: 48px; place-items: center; }
+.port-group-editor .port-group-card { position: relative; padding: 6px 0; }
+.port-group-editor .port-group-card + .port-group-card { margin-top: 4px; }
+.port-group-editor .port-group-card.insert-before::before, .port-group-editor .port-group-card.insert-after::after { content: ''; position: absolute; left: 0; right: 0; height: 3px; background: var(--ring); }
+.port-group-editor .port-group-card.insert-before::before { top: -3px; }
+.port-group-editor .port-group-card.insert-after::after { bottom: -3px; }
+.port-group-editor .port-group-primary { display: grid; grid-template-columns: 32px minmax(0, 1fr) 64px 32px; align-items: end; gap: 4px; }
+.port-group-editor .port-group-secondary { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 6px; padding-inline: 4px; }
+.port-group-editor label { display: block; min-width: 0; margin: 0; color: var(--muted-foreground); font-size: 10px; font-weight: 500; }
+.port-group-editor label > input, .port-group-editor label > [data-slot="native-select-wrapper"] { width: 100%; margin-top: 2px; }
+.port-group-editor label.port-group-bidirectional { display: flex; align-items: center; gap: 6px; color: var(--foreground); font-size: 11px; cursor: pointer; }
+.port-group-editor .port-group-bidirectional > input { width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--primary); cursor: pointer; }
+.port-group-editor input, .port-group-editor select { min-width: 0; width: 100%; height: 32px; padding-left: 6px; color: var(--foreground); font-size: 12px; border-color: transparent; border-radius: 3px; background: transparent; box-shadow: none; }
+.port-group-editor input { padding-right: 6px; }
+.port-group-editor select { padding-right: 24px; }
+.port-group-editor input:hover, .port-group-editor select:hover { border-color: var(--border); background: var(--muted); }
+.port-group-editor input:focus, .port-group-editor select:focus { border-color: var(--ring); }
+.port-group-editor :is(input, select, button):focus-visible, .port-group-actions-menu button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.port-group-editor [data-slot="native-select-icon"] { right: 6px; opacity: 1; }
+.port-group-editor .port-group-grip { cursor: grab; color: var(--muted-foreground); }
+.port-group-editor .port-group-grip:active { cursor: grabbing; }
+.port-group-editor .port-group-primary > button, .port-group-editor header > button { color: var(--muted-foreground); }
+.port-group-actions-menu[data-slot="popover-content"] { display: grid; gap: 2px; width: 176px; padding: 4px; z-index: 60; background: var(--popover); color: var(--popover-foreground); border-color: var(--border); }
+.port-group-actions-menu button { justify-content: flex-start; width: 100%; min-height: 36px; font-size: 12px; }
+.port-group-actions-menu button:last-child { margin-top: 2px; border-top: 1px solid var(--border); border-radius: 0; }
+@container (min-width: 560px) { .port-group-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); } .port-group-editor .group-editor + .group-editor { border-top: 0; padding-top: 0; } }
+@media (max-width: 600px) { .port-group-editor { gap: 10px; } }

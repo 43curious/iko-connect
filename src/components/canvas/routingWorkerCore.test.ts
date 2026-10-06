@@ -14,6 +14,20 @@ describe('routing worker core', () => {
     const response = processRoutingRequest(request);
     expect(response).toMatchObject({ requestId: request.requestId, routes: routeEdges(request.edges, request.nodes, request.options) });
     expect(response.telemetry).toMatchObject({ edgeCount: 1, nodeCount: 0, sceneCacheHit: false });
+    expect(response.telemetry.routeStats).toMatchObject({ searches: 0, expandedStates: 0, quickRoutes: 1 });
+  });
+
+  it('reports sparse search work for obstructed long connections', () => {
+    const long = {
+      ...request,
+      edges: [{ ...request.edges[0], source: { x: 0, y: 80 }, target: { x: 10_000, y: 80 } }],
+      nodes: [{ id: 'blocker', label: 'Blocker', category: 'Custom', headerColor: '#000', position: { x: 5000, y: 0 }, ports: [] }],
+    };
+    const response = processRoutingRequest(long);
+    expect(response.routes?.[0].status).toBe('routed');
+    expect(response.telemetry.routeStats.sparseSearches).toBeGreaterThan(0);
+    expect(response.telemetry.routeStats.expandedStates).toBeGreaterThan(0);
+    expect(response.telemetry.routeStats.obstacleQueries).toBeGreaterThan(0);
   });
 
   it('reuses an unchanged obstacle scene without changing route output', () => {
@@ -22,7 +36,7 @@ describe('routing worker core', () => {
     const first = process(request), second = process({ ...request, requestId: 8 });
 
     expect(first.routes).toEqual(second.routes);
-    expect(first.telemetry).toEqual({ edgeCount: 1, nodeCount: 0, sceneCacheHit: false, sceneKeyMs: 1, sceneBuildMs: 1, routingMs: 1, workerTotalMs: 6 });
+    expect(first.telemetry).toMatchObject({ edgeCount: 1, nodeCount: 0, sceneCacheHit: false, sceneKeyMs: 1, sceneBuildMs: 1, routingMs: 1, workerTotalMs: 6, routeStats: { searches: expect.any(Number) } });
     expect(second.telemetry.sceneCacheHit).toBe(true);
     expect(second.telemetry.sceneBuildMs).toBe(0);
   });

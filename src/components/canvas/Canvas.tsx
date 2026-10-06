@@ -4,48 +4,70 @@ import { useCanvasStore } from '../../store/canvasStore';
 import type { Edge, Node, Port, XY } from '../../types/graph';
 import CanvasEdge from './CanvasEdge';
 import CanvasNode from './CanvasNode';
-import { CABLE_LANE_SPACING, GRID, HALF_GRID, PORT_MARGIN, nodeHeight, nodeWidth, pointsToSvgPath, portDirection, portPosition, routeOrthogonalConnection, snapXY, straightPath, toWorld } from './geometry';
+import { CABLE_LANE_SPACING, GRID, HALF_GRID, PORT_MARGIN, ROUTING_PITCH, nodeHeight, nodeWidth, pointsToSvgPath, portDirection, portPosition, orthogonalPathHitsRect, routeOrthogonalConnection, snapXY, straightPath, toWorld } from './geometry';
 import type { EdgeRouteInput, RoutedEdge } from './geometry';
 import { RoutingWorkerClient } from './routingWorkerClient';
 import FloatingToolbar from '../panels/FloatingToolbar';
 import type { CanvasDocument } from './share';
 import type { CanvasData } from '../../store/canvasDocument';
 import { canvasDataFromState } from '../../store/canvasDocument';
+import { clearCloudDraft, readCloudDraft, writeCloudDraft } from '../../store/cloudDraft';
 import { createGeometryIndex, createGraphIndex, resolveEdges } from '../../graph/indexes';
+import { cableCategory } from '../../graph/cableCategories';
+import { CABLE_HIGHLIGHT_GROUPS, isCableDimmed, matchesCable, parseHighlight } from '../../graph/cableHighlight';
+import type { CableHighlight } from '../../graph/cableHighlight';
 import type { GeometryIndex } from '../../graph/indexes';
-import { historyShortcut, shouldStartCanvasPan } from './canvasInteractions';
+import { componentFocusViewport, historyShortcut, shouldStartCanvasPan } from './canvasInteractions';
 import { SIGNAL_TYPES } from '../../nodes/NodeTypes';
+import { reconnectCables } from '../../graph/connections';
+import type { CableEnd } from '../../graph/connections';
+import { insertRouteWaypoint, moveRouteWaypoint, nearestRoutePoint, routeManualConnection, routeWaypoints, snapCablePoint } from './manualRouting';
+import { Button, buttonVariants } from '../ui/button';
+import { Switch } from '../ui/switch';
+import { NativeSelect, NativeSelectOption, NativeSelectOptGroup } from '../ui/native-select';
+import { ArrowLeft, Check, CloudOff, LoaderCircle, Undo2, Redo2, X, Plus, Minus, Maximize2 } from 'lucide-react';
 
 type Endpoint = { node: Node; port: Port };
 type Draft = (Endpoint & { to: XY }) | null;
 type Clipboard = { nodes: Node[]; edges: Edge[] };
+type Replug = { ids: string[]; end: CableEnd; to: XY; revision: number; nodeId?: string; portId?: string; plan?: Edge[]; error?: string };
+type RouteEdit = { adding: boolean; bend: number | null; draft: XY[] | null };
+const idleRouteEdit: RouteEdit = { adding: false, bend: null, draft: null };
+const AUTOMATIC_ROUTING_KEY = 'iko-connect-automatic-routing';
 
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
 const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
   && a.sourceNodeId === b.sourceNodeId && a.targetNodeId === b.targetNodeId
   && samePoint(a.source, b.source) && samePoint(a.target, b.target)
-  && a.sourceSide === b.sourceSide && a.targetSide === b.targetSide
+  && a.sourceSide === b.sourceSide && a.targetSide === b.targetSide && a.category === b.category
   && JSON.stringify(a.waypoints ?? []) === JSON.stringify(b.waypoints ?? []);
 
 type CloudProject = { id: string; title: string; document: CanvasData; revision: number; csrfToken: string };
 
 export default function Canvas({ project }: { project?: CloudProject }) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const gestureCancel = useRef<(() => void) | null>(null);
+  const replugRef = useRef<Replug | null>(null);
+  const [replug, setReplug] = useState<Replug | null>(null);
+  const [cableSelectionBox, setCableSelectionBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+  const [replugNotice, setReplugNotice] = useState('');
   const clipboard = useRef<Clipboard | null>(null);
   const pasteCount = useRef(0);
   const routeCache = useRef(new Map<string, RoutedEdge>());
   const routeInputCache = useRef(new Map<string, EdgeRouteInput>());
   const routingClient = useRef<RoutingWorkerClient | null>(null);
   const geometryCache = useRef<GeometryIndex | undefined>(undefined);
+  const fitAfterRouting = useRef(false);
   const readOnlyRef = useRef(false);
   const wheelFrame = useRef(0);
+  const focusFrame = useRef(0);
   const wheelPending = useRef<{ x: number; y: number; zoom: number } | null>(null);
   const draftFrame = useRef(0);
   const draftPending = useRef<XY | null>(null);
   const draftRef = useRef<Draft>(null);
   const s = useCanvasStore(useShallow(state => ({
     nodes: state.nodes, edges: state.edges, viewport: state.viewport, spaces: state.spaces, vlans: state.vlans,
-    selectedNodeId: state.selectedNodeId, selectedEdgeId: state.selectedEdgeId, selectedVlanId: state.selectedVlanId, selectedNodeIds: state.selectedNodeIds,
+    selectedNodeId: state.selectedNodeId, selectedEdgeId: state.selectedEdgeId, selectedEdgeIds: state.selectedEdgeIds, selectedVlanId: state.selectedVlanId, selectedNodeIds: state.selectedNodeIds,
     draggingNodeId: state.draggingNodeId, geometryRevision: state.geometryRevision,
     setViewport: state.setViewport, selectNode: state.selectNode, selectEdge: state.selectEdge,
     deleteNode: state.deleteNode, deleteEdge: state.deleteEdge, undo: state.undo, redo: state.redo,
@@ -58,6 +80,16 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   const [readOnly, setReadOnly] = useState(false);
   const [routeVersion, setRouteVersion] = useState(0);
   const [routing, setRouting] = useState(false);
+  const [automaticRouting, setAutomaticRouting] = useState(false);
+  const [cableHighlight, setCableHighlight] = useState<CableHighlight>(null);
+  useEffect(() => {
+    try { setAutomaticRouting(localStorage.getItem(AUTOMATIC_ROUTING_KEY) === 'true'); }
+    catch { /* Storage may be disabled; the toggle still works for this session. */ }
+  }, []);
+  const [routeEdit, setRouteEdit] = useState<RouteEdit>(idleRouteEdit);
+  const [bendPreview, setBendPreview] = useState<XY | null>(null);
+  useEffect(() => { setBendPreview(null); }, [routeEdit.adding, s.selectedEdgeId]);
+  useEffect(() => { setRouteEdit(idleRouteEdit); }, [s.selectedEdgeId, readOnly]);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'offline' | 'conflict'>('saved');
   const graphIndex = useMemo(() => createGraphIndex(s.nodes), [s.nodes]);
   const geometryIndex = useMemo(() => {
@@ -70,10 +102,16 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     const target = geometryIndex.byNodeId.get(resolved.targetNode.id)?.ports.get(resolved.targetPort.id);
     return source && target ? [{ ...resolved, source: source.position, target: target.position, sourceDirection: source.direction, targetDirection: target.direction }] : [];
   }), [s.edges, graphIndex, geometryIndex]);
+  const highlightGroups = useMemo(() => CABLE_HIGHLIGHT_GROUPS.map(group => ({
+    ...group,
+    options: group.options.map(option => ({ ...option, count: resolvedEdges.filter(item => matchesCable(option.highlight, item.sourcePort, item.targetPort)).length })),
+  })), [resolvedEdges]);
+  const highlightOption = highlightGroups.flatMap(group => group.options).find(option => option.highlight === cableHighlight);
   const routeInputs = useMemo<EdgeRouteInput[]>(() => resolvedEdges.map(resolved => ({
     id: resolved.edge.id, source: resolved.source, target: resolved.target,
     sourceNodeId: resolved.sourceNode.id, targetNodeId: resolved.targetNode.id,
     sourceSide: resolved.sourceDirection, targetSide: resolved.targetDirection, waypoints: resolved.edge.waypoints,
+    category: cableCategory(resolved.sourcePort),
   })), [resolvedEdges]);
 
   const clearDraft = useCallback(() => {
@@ -109,35 +147,67 @@ export default function Canvas({ project }: { project?: CloudProject }) {
 
   useEffect(() => {
     const store = useCanvasStore.getState();
-    if (project) store.loadShared(project.document); else store.loadFromStorage();
-    let previous = useCanvasStore.getState(), saveTimer = 0, saving = false, queued = false, revision = project?.revision ?? 0;
+    let blocked = false, recovered = false;
+    if (project) {
+      store.loadShared(project.document);
+      const draft = readCloudDraft(project.id);
+      if (draft && JSON.stringify(draft.document) !== JSON.stringify(project.document)) {
+        const conflict = draft.revision !== project.revision;
+        if (window.confirm(conflict
+          ? 'A local unsaved draft conflicts with the server. Recover it to export a copy? It will not overwrite the server.'
+          : 'Recover unsaved local changes for this project?')) {
+          store.loadShared(draft.document);
+          recovered = true;
+          if (conflict) { blocked = true; setSaveState('conflict'); }
+        } else clearCloudDraft(project.id);
+      } else if (draft) clearCloudDraft(project.id);
+    } else store.loadFromStorage();
+    let previous = useCanvasStore.getState(), saveTimer = 0, saving = false, queued = false, dirty = recovered, revision = project?.revision ?? 0;
+    const stash = () => {
+      if (project && !readOnlyRef.current && !writeCloudDraft(project.id, revision, canvasDataFromState(useCanvasStore.getState()))) setSaveState('offline');
+    };
     const saveCloud = async () => {
-      if (!project || readOnlyRef.current) return;
+      if (!project || readOnlyRef.current || blocked || !dirty) return;
       if (saving) { queued = true; return; }
+      const document = canvasDataFromState(useCanvasStore.getState());
       saving = true; setSaveState('saving');
       try {
+        const body = JSON.stringify({ document, revision });
         const response = await fetch(`/api/projects/${project.id}`, {
           method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': project.csrfToken },
-          body: JSON.stringify({ document: canvasDataFromState(useCanvasStore.getState()), revision }),
+          body, keepalive: new Blob([body]).size < 60_000,
         });
         const result = await response.json() as { revision?: number };
-        if (response.status === 409) setSaveState('conflict');
+        if (response.status === 409) { blocked = true; setSaveState('conflict'); }
         else if (!response.ok || !result.revision) setSaveState('offline');
-        else { revision = result.revision; setSaveState('saved'); }
+        else {
+          revision = result.revision;
+          if (JSON.stringify(canvasDataFromState(useCanvasStore.getState())) === JSON.stringify(document)) {
+            dirty = false; clearCloudDraft(project.id); setSaveState('saved');
+          } else { stash(); queued = true; }
+        }
       } catch { setSaveState('offline'); }
       saving = false;
-      if (queued) { queued = false; void saveCloud(); }
+      if (queued && !blocked) { queued = false; void saveCloud(); }
     };
     const save = () => { saveTimer = 0; if (project) void saveCloud(); else if (!readOnlyRef.current) useCanvasStore.getState().saveToStorage(); };
-    const schedule = () => { if (saveTimer) window.clearTimeout(saveTimer); if (project) setSaveState('saving'); saveTimer = window.setTimeout(save, project ? 1200 : 250); };
+    const schedule = () => { dirty = true; if (saveTimer) window.clearTimeout(saveTimer); if (project && !blocked) setSaveState('saving'); saveTimer = window.setTimeout(save, project ? 1200 : 250); };
     const unsubscribe = useCanvasStore.subscribe(next => {
       const documentChanged = next.nodes !== previous.nodes || next.edges !== previous.edges || next.spaces !== previous.spaces || next.vlans !== previous.vlans;
       const interactionCommitted = (!!previous.transaction && !next.transaction) || (!!previous.draggingNodeId && !next.draggingNodeId);
+      if (!next.transaction && !next.draggingNodeId && (documentChanged || interactionCommitted)) stash();
       if (next.viewport !== previous.viewport || interactionCommitted || documentChanged && !next.transaction && !next.draggingNodeId) schedule();
       previous = next;
     });
-    const pageHide = () => { if (saveTimer) window.clearTimeout(saveTimer); save(); };
-    if (!project) schedule();
+    const pageHide = () => {
+      if (saveTimer) window.clearTimeout(saveTimer);
+      if (!project) return save();
+      if (useCanvasStore.getState().transaction || useCanvasStore.getState().draggingNodeId) dirty = true;
+      if (dirty) { stash(); save(); }
+    };
+    const online = () => { if (project && readCloudDraft(project.id)) save(); };
+    if (!project || recovered && !blocked) schedule();
+    window.addEventListener('online', online);
     window.addEventListener('pagehide', pageHide);
     window.addEventListener('pointerup', clearDraft);
     return () => {
@@ -146,20 +216,136 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       if (wheelFrame.current) cancelAnimationFrame(wheelFrame.current);
       if (draftFrame.current) cancelAnimationFrame(draftFrame.current);
       window.removeEventListener('pagehide', pageHide);
+      window.removeEventListener('online', online);
       window.removeEventListener('pointerup', clearDraft);
     };
   }, [clearDraft, project]);
 
+  const finishReplug = useCallback((nodeId: string, portId: string) => {
+    const current = replugRef.current, latest = useCanvasStore.getState();
+    if (!current || readOnlyRef.current || latest.geometryRevision !== current.revision
+      || JSON.stringify(latest.selectedEdgeIds) !== JSON.stringify(current.ids)) return;
+    const error = latest.reconnectEdges(current.ids, current.end, nodeId, portId);
+    setReplugNotice(error ?? `Reconnected ${current.ids.length} cable${current.ids.length === 1 ? '' : 's'}.`);
+  }, []);
+  const findReplugDrop = useCallback((current: Replug, clientX: number, clientY: number): Replug => {
+    const svg = svgRef.current!, state = useCanvasStore.getState();
+    const to = toWorld({ x: clientX, y: clientY }, svg, state.viewport);
+    const element = document.elementFromPoint(clientX, clientY);
+    const nodeId = element?.closest('[data-node-id]')?.getAttribute('data-node-id');
+    const node = state.nodes.find(node => node.id === nodeId);
+    if (!node) return { ...current, to, nodeId: undefined, portId: undefined, plan: undefined, error: 'Drop on a component or a compatible port.' };
+    const explicitPort = element?.closest('[data-port-id]')?.getAttribute('data-port-id');
+    const candidates = explicitPort ? node.ports.filter(port => port.id === explicitPort) : [...node.ports].sort((a, b) => {
+      const first = portPosition(node, a.id), second = portPosition(node, b.id);
+      return (first.x - to.x) ** 2 + (first.y - to.y) ** 2 - (second.x - to.x) ** 2 - (second.y - to.y) ** 2;
+    });
+    let error = 'No compatible destination ports.';
+    for (const port of candidates) {
+      const plan = reconnectCables(state.nodes, state.edges, current.ids, current.end, node.id, port.id);
+      if (typeof plan !== 'string') return { ...current, to, nodeId: node.id, portId: port.id, plan, error: undefined };
+      error = plan;
+    }
+    return { ...current, to, nodeId: node.id, portId: undefined, plan: undefined, error };
+  }, []);
+  const startReplug = useCallback((ids: string[], end: CableEnd, event?: React.PointerEvent<SVGElement>) => {
+    if (readOnlyRef.current || !svgRef.current || !ids.length || event && (event.button !== 0 || !event.isPrimary)) return;
+    event?.preventDefault(); event?.stopPropagation();
+    gestureCancel.current?.(); clearDraft(); setConnection(null); setRouteEdit(idleRouteEdit); setReplugNotice('');
+    const svg = svgRef.current, state = useCanvasStore.getState(), first = state.edges.find(edge => edge.id === ids[0]);
+    const node = state.nodes.find(node => node.id === (end === 'source' ? first?.sourceNodeId : first?.targetNodeId));
+    if (!first || !node) return;
+    const initial: Replug = { ids: [...ids], end, to: portPosition(node, end === 'source' ? first.sourcePortId : first.targetPortId), revision: state.geometryRevision };
+    let stopped = false, moved = !event;
+    const stop = (ev?: PointerEvent) => {
+      if (stopped || ev && event && ev.pointerId !== event.pointerId) return;
+      stopped = true;
+      const pending = replugRef.current;
+      if (ev?.type === 'pointerup' && moved && pending) {
+        const drop = findReplugDrop(pending, ev.clientX, ev.clientY);
+        if (drop.plan && drop.nodeId && drop.portId) finishReplug(drop.nodeId, drop.portId);
+        else setReplugNotice(drop.error ?? 'No cables were moved.');
+      }
+      gestureCancel.current = null; replugRef.current = null; setReplug(null);
+      if (event) {
+        svg.onpointermove = null; svg.onpointerup = null; svg.onpointercancel = null; svg.onlostpointercapture = null;
+        if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+      }
+    };
+    gestureCancel.current = () => stop();
+    replugRef.current = initial;
+    if (!event) { setReplug(initial); return; }
+    const start = { x: event.clientX, y: event.clientY };
+    svg.setPointerCapture(event.pointerId);
+    svg.onpointermove = ev => {
+      if (ev.pointerId !== event.pointerId) return;
+      if (!(ev.buttons & 1)) return stop(ev);
+      if (!moved && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) < 4) return;
+      moved = true;
+      const next = findReplugDrop(replugRef.current ?? initial, ev.clientX, ev.clientY);
+      replugRef.current = next; setReplug(next);
+    };
+    svg.onpointerup = stop; svg.onpointercancel = stop; svg.onlostpointercapture = stop;
+  }, [clearDraft, findReplugDrop, finishReplug]);
+  const cableDown = useCallback((edge: Edge, event: React.PointerEvent<SVGElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.stopPropagation();
+    const state = useCanvasStore.getState();
+    if (event.shiftKey || event.ctrlKey || event.metaKey) return state.selectEdge(edge.id, true);
+    if (!state.selectedEdgeIds.includes(edge.id)) state.selectEdge(edge.id);
+    if (readOnlyRef.current || !svgRef.current) return;
+    const point = toWorld({ x: event.clientX, y: event.clientY }, svgRef.current, state.viewport);
+    const source = state.nodes.find(node => node.id === edge.sourceNodeId), target = state.nodes.find(node => node.id === edge.targetNodeId);
+    if (!source || !target) return;
+    const a = portPosition(source, edge.sourcePortId), b = portPosition(target, edge.targetPortId);
+    const end = (point.x - a.x) ** 2 + (point.y - a.y) ** 2 < (point.x - b.x) ** 2 + (point.y - b.y) ** 2 ? 'source' : 'target';
+    startReplug(useCanvasStore.getState().selectedEdgeIds, end, event);
+  }, [startReplug]);
+  useEffect(() => {
+    const current = replugRef.current;
+    if (current && (readOnly || s.geometryRevision !== current.revision || JSON.stringify(s.selectedEdgeIds) !== JSON.stringify(current.ids))) gestureCancel.current?.();
+  }, [s.geometryRevision, s.selectedEdgeIds, readOnly]);
+  useEffect(() => () => gestureCancel.current?.(), []);
+  const selectCableBox = (event: React.PointerEvent<SVGSVGElement>) => {
+    const svg = event.currentTarget, state = useCanvasStore.getState();
+    const start = toWorld({ x: event.clientX, y: event.clientY }, svg, state.viewport);
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey, previous = state.selectedEdgeIds;
+    const revision = state.geometryRevision;
+    let box = { x: start.x, y: start.y, w: 0, h: 0 }, moved = false, stopped = false;
+    event.preventDefault(); gestureCancel.current?.(); setConnection(null);
+    const stop = (ev?: PointerEvent) => {
+      if (stopped || ev && ev.pointerId !== event.pointerId) return;
+      stopped = true;
+      if (ev?.type === 'pointerup' && useCanvasStore.getState().geometryRevision === revision) {
+        const ids = moved ? resolvedEdges.filter(item => orthogonalPathHitsRect(edgeRoutes.get(item.edge.id)?.points ?? [], box)).map(item => item.edge.id) : [];
+        state.selectEdges(additive ? [...previous, ...ids] : ids);
+      }
+      gestureCancel.current = null; setCableSelectionBox(null);
+      svg.onpointermove = null; svg.onpointerup = null; svg.onpointercancel = null; svg.onlostpointercapture = null;
+      if (svg.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+    };
+    gestureCancel.current = () => stop();
+    svg.setPointerCapture(event.pointerId);
+    svg.onpointermove = ev => {
+      if (ev.pointerId !== event.pointerId) return;
+      if (!(ev.buttons & 1)) return stop(ev);
+      const to = toWorld({ x: ev.clientX, y: ev.clientY }, svg, useCanvasStore.getState().viewport);
+      moved ||= Math.hypot(to.x - start.x, to.y - start.y) * state.viewport.zoom >= 4;
+      box = { x: Math.min(start.x, to.x), y: Math.min(start.y, to.y), w: Math.abs(to.x - start.x), h: Math.abs(to.y - start.y) };
+      if (moved) setCableSelectionBox(box);
+    };
+    svg.onpointerup = stop; svg.onpointercancel = stop; svg.onlostpointercapture = stop;
+  };
   const panStart = (e: React.PointerEvent<SVGSVGElement>) => {
     const insideGroup = !!(e.target as Element).closest('g');
     if (!shouldStartCanvasPan(e.button, space, insideGroup)) {
-      if (e.button === 0 && !insideGroup) { setConnection(null); useCanvasStore.getState().selectNode(null); }
+      if (e.button === 0 && e.isPrimary && !insideGroup) selectCableBox(e);
       return;
     }
     e.preventDefault();
     setConnection(null);
     const store = useCanvasStore.getState();
-    store.selectNode(null);
+    if (!store.selectedEdgeIds.length || readOnlyRef.current) store.selectNode(null);
     const start = { x: e.clientX, y: e.clientY, viewport: store.viewport };
     const svg = e.currentTarget, buttonMask = e.button === 1 ? 4 : 1;
     let frame = 0, pending: { x: number; y: number } | null = null;
@@ -181,7 +367,44 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     };
     svg.onpointerup = stop; svg.onpointercancel = stop;
   };
+  const cancelFocus = useCallback(() => {
+    if (focusFrame.current) cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = 0;
+  }, []);
+  useEffect(() => cancelFocus, [cancelFocus]);
+  const focusComponent = useCallback(() => {
+    const state = useCanvasStore.getState(), svg = svgRef.current;
+    const node = state.nodes.find(node => node.id === state.selectedNodeId);
+    if (!svg || !node || state.draggingNodeId) return;
+    cancelFocus();
+    const bounds = svg.getBoundingClientRect();
+    const sidebar = document.querySelector('.side-stack')?.getBoundingClientRect();
+    const right = sidebar ? Math.max(0, Math.min(bounds.width, sidebar.left - bounds.left - 24)) : bounds.width;
+    // A full-width mobile sidebar leaves no useful area beside it.
+    const width = right >= 240 ? right : bounds.width;
+    const destination = componentFocusViewport({ x: node.position.x, y: node.position.y, w: nodeWidth(node), h: nodeHeight(node) }, {
+      x: 24, y: 24, w: Math.max(1, width - 48), h: Math.max(1, bounds.height - 88),
+    });
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { state.setViewport(destination); return; }
+    const start = state.viewport, started = performance.now();
+    let previous = start;
+    const animate = (now: number) => {
+      focusFrame.current = 0;
+      const current = useCanvasStore.getState();
+      if (current.viewport !== previous || current.selectedNodeId !== node.id) return;
+      const progress = Math.min(1, (now - started) / 360), eased = 1 - (1 - progress) ** 3;
+      previous = progress === 1 ? destination : {
+        x: start.x + (destination.x - start.x) * eased,
+        y: start.y + (destination.y - start.y) * eased,
+        zoom: start.zoom + (destination.zoom - start.zoom) * eased,
+      };
+      current.setViewport(previous);
+      if (progress < 1) focusFrame.current = requestAnimationFrame(animate);
+    };
+    focusFrame.current = requestAnimationFrame(animate);
+  }, [cancelFocus]);
   const wheel = useCallback((e: WheelEvent) => {
+    cancelFocus();
     e.preventDefault();
     e.stopPropagation();
     const viewport = wheelPending.current ?? useCanvasStore.getState().viewport;
@@ -199,7 +422,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       if (wheelPending.current) useCanvasStore.getState().setViewport(wheelPending.current);
       wheelPending.current = null;
     });
-  }, []);
+  }, [cancelFocus]);
   useEffect(() => {
     const canvas = svgRef.current;
     if (!canvas) return;
@@ -207,16 +430,26 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     return () => canvas.removeEventListener('wheel', wheel);
   }, [wheel]);
   const fit = useCallback(() => {
+    cancelFocus();
     const { nodes, setViewport } = useCanvasStore.getState();
     if (!svgRef.current || !nodes.length) return;
     const r = svgRef.current.getBoundingClientRect(), pad = 64;
     const panelWidth = document.querySelector('.side-stack')?.getBoundingClientRect().width ?? 0;
     const width = Math.max(200, r.width - panelWidth - (panelWidth ? 32 : 0));
-    const minX = Math.min(...nodes.map(n => n.position.x)), minY = Math.min(...nodes.map(n => n.position.y));
-    const maxX = Math.max(...nodes.map(n => n.position.x + nodeWidth(n))), maxY = Math.max(...nodes.map(n => n.position.y + nodeHeight(n)));
+    const cableBox = svgRef.current.querySelector<SVGGElement>('.cable-layer')?.getBBox();
+    const cables = cableBox && (cableBox.width || cableBox.height) ? cableBox : undefined;
+    const minX = Math.min(...nodes.map(n => n.position.x), cables?.x ?? Infinity), minY = Math.min(...nodes.map(n => n.position.y), cables?.y ?? Infinity);
+    const maxX = Math.max(...nodes.map(n => n.position.x + nodeWidth(n)), cables ? cables.x + cables.width : -Infinity);
+    const maxY = Math.max(...nodes.map(n => n.position.y + nodeHeight(n)), cables ? cables.y + cables.height : -Infinity);
     const zoom = Math.min(3, Math.max(.2, Math.min((width - pad * 2) / (maxX - minX), (r.height - pad * 2) / (maxY - minY))));
     setViewport({ x: (width - (maxX - minX) * zoom) / 2 - minX * zoom, y: (r.height - (maxY - minY) * zoom) / 2 - minY * zoom, zoom });
-  }, []);
+  }, [cancelFocus]);
+  useEffect(() => {
+    if (fitAfterRouting.current && !routing) {
+      fitAfterRouting.current = false;
+      requestAnimationFrame(fit);
+    }
+  }, [routeVersion, routing, fit]);
   const dragSpace = (name: string, e: React.PointerEvent<SVGGElement>) => {
     // Only primary-button gestures move a space. Middle-button gestures bubble
     // to the SVG canvas so panning works exactly as it does over blank areas.
@@ -252,8 +485,16 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const target = e.target instanceof HTMLElement ? e.target : null;
+      if (e.key === 'Escape' && gestureCancel.current) { gestureCancel.current(); return; }
+      if (e.key === 'Escape' && routeEdit.adding) { setRouteEdit(current => ({ ...current, adding: false })); setBendPreview(null); return; }
       if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return;
       const state = useCanvasStore.getState();
+      if (e.key === 'Escape') cancelFocus();
+      if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing) {
+        if (e.shiftKey) { e.preventDefault(); if (!e.repeat) fit(); }
+        else if (state.selectedNodeId && !e.repeat) { e.preventDefault(); focusComponent(); }
+        return;
+      }
       if (readOnlyRef.current) {
         if (e.key === 'Escape') { clearDraft(); setConnection(null); state.selectEdge(null); }
         if ((e.ctrlKey || e.metaKey) && e.key === '0') state.setViewport({ ...state.viewport, zoom: 1 });
@@ -262,7 +503,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       }
       if (e.code === 'Space') setSpace(true);
       if (e.key === 'Escape') { clearDraft(); setConnection(null); state.selectNode(null); }
-      if (e.key === 'Delete' || e.key === 'Backspace') { if (state.selectedNodeId) state.deleteNode(state.selectedNodeId); if (state.selectedEdgeId) state.deleteEdge(state.selectedEdgeId); }
+      if (e.key === 'Delete' || e.key === 'Backspace') { if (state.selectedNodeId) state.deleteNode(state.selectedNodeId); if (state.selectedEdgeIds.length) state.deleteEdges(state.selectedEdgeIds); }
       const historyAction = historyShortcut(e.key, e.ctrlKey, e.metaKey, e.shiftKey);
       if (historyAction) { e.preventDefault(); historyAction === 'redo' ? state.redo() : state.undo(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
@@ -286,11 +527,15 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     const blur = () => setSpace(false);
     window.addEventListener('keydown', down); window.addEventListener('keyup', up); window.addEventListener('blur', blur);
     return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', blur); };
-  }, [clearDraft, fit]);
+  }, [cancelFocus, clearDraft, fit, focusComponent, routeEdit.adding]);
 
   useEffect(() => {
     const client = routingClient.current;
     if (!client) return;
+    if (!automaticRouting) {
+      client.cancel(); routeCache.current.clear(); routeInputCache.current.clear();
+      return;
+    }
     if (s.draggingNodeId) { client.cancel(); return; }
     if (!routeInputs.length) {
       client.cancel();
@@ -303,23 +548,25 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       options: { portMargin: PORT_MARGIN, laneSpacing: CABLE_LANE_SPACING, obstacleClearance: HALF_GRID },
     });
     // routeInputs/nodes are intentionally invalidated by geometryRevision.
-  }, [s.geometryRevision, s.draggingNodeId]);
+  }, [s.geometryRevision, s.draggingNodeId, automaticRouting]);
 
-  const edgePaths = useMemo(() => {
+  const edgeRoutes = useMemo(() => {
     const draggedNode = s.draggingNodeId ? graphIndex.nodeById.get(s.draggingNodeId) : undefined;
     return new Map(routeInputs.map(input => {
+      if (!automaticRouting) return [input.id, routeManualConnection(input)];
       const cached = sameRouteInput(routeInputCache.current.get(input.id), input) ? routeCache.current.get(input.id) : undefined;
       const attached = draggedNode && (input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id);
-      if (cached && !attached) return [input.id, cached.path];
+      if (cached && !attached) return [input.id, { path: cached.path, points: cached.points }];
       const points = routeOrthogonalConnection(input.source, input.target, {
         sourceSide: input.sourceSide, targetSide: input.targetSide,
         portMargin: PORT_MARGIN, waypoints: input.waypoints,
       });
-      return [input.id, pointsToSvgPath(points)];
+      return [input.id, { path: pointsToSvgPath(points), points }];
     }));
-  }, [routeInputs, routeVersion, s.draggingNodeId, graphIndex]);
+  }, [routeInputs, routeVersion, s.draggingNodeId, graphIndex, automaticRouting]);
   const portDown = useCallback((node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => {
     e.stopPropagation();
+    if (replugRef.current) return;
     const next = { node, port, to: portPosition(node, port.id) };
     draftRef.current = next; setDraft(next);
   }, []);
@@ -345,6 +592,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     });
   }, []);
   const portClick = useCallback((node: Node, port: Port) => {
+    if (replugRef.current) { finishReplug(node.id, port.id); gestureCancel.current?.(); return; }
     if (!connection) return setConnection({ node, port });
     if (connection.node.id === node.id && connection.port.id === port.id) return setConnection(null);
     const clicked = { node, port };
@@ -354,7 +602,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       useCanvasStore.getState().addEdge(source.node.id, source.port.id, target.node.id, target.port.id);
       setConnection(null);
     } else setConnection({ node, port });
-  }, [connection]);
+  }, [connection, finishReplug]);
 
   const openDocument = (document: CanvasDocument, merge = false) => {
     if (merge && !document.readOnly) return useCanvasStore.getState().importCanvas(document.canvas);
@@ -363,7 +611,123 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     useCanvasStore.getState().loadShared(document.canvas);
   };
   const selectedResolvedEdge = resolvedEdges.find(item => item.edge.id === s.selectedEdgeId);
+  const selectedRoute = selectedResolvedEdge && edgeRoutes.get(selectedResolvedEdge.edge.id);
+  const bendPoints = routeEdit.draft ?? routeWaypoints(selectedRoute?.points ?? [], selectedResolvedEdge?.edge.waypoints);
+  const editingRoute = !!selectedResolvedEdge && !readOnly && bendPoints.length <= 256;
+  const selectedInput = routeInputs.find(input => input.id === s.selectedEdgeId);
+  const guideRoute = selectedInput && routeManualConnection({ ...selectedInput, waypoints: bendPoints });
+  const guidePoints = guideRoute?.points ?? [];
+  const previewPins = editingRoute && routeEdit.adding && bendPreview
+    ? insertRouteWaypoint(selectedRoute?.points.length ? selectedRoute.points : guidePoints, bendPoints, bendPreview).waypoints : null;
+  const placementGuide = selectedInput && previewPins ? routeManualConnection({ ...selectedInput, waypoints: previewPins }) : null;
+  const toggleAutomaticRouting = (enabled: boolean) => {
+    routingClient.current?.cancel();
+    routeCache.current.clear(); routeInputCache.current.clear();
+    setRouteEdit(idleRouteEdit);
+    setAutomaticRouting(enabled);
+    try { localStorage.setItem(AUTOMATIC_ROUTING_KEY, String(enabled)); }
+    catch { /* Storage may be disabled; do not prevent manual editing. */ }
+  };
+  const saveBends = (points: XY[]) => {
+    if (!selectedResolvedEdge || readOnlyRef.current) return;
+    const store = useCanvasStore.getState();
+    if (points.length) store.setEdgeWaypoints(selectedResolvedEdge.edge.id, points, false);
+    else store.resetEdgeRoute(selectedResolvedEdge.edge.id);
+  };
+  const insertBend = (point: XY) => {
+    const next = insertRouteWaypoint(selectedRoute?.points.length ? selectedRoute.points : guidePoints, bendPoints, point);
+    if (next.index < 0) return;
+    saveBends(next.waypoints);
+    setRouteEdit({ adding: false, bend: next.index, draft: null });
+    setBendPreview(null);
+    requestAnimationFrame(() => svgRef.current?.querySelectorAll<SVGElement>('.route-bend')[next.index]?.focus());
+  };
+  const addBend = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (!editingRoute || !routeEdit.adding || event.button !== 0 || space || readOnlyRef.current || !svgRef.current) return;
+    event.preventDefault(); event.stopPropagation();
+    insertBend(snapCablePoint(toWorld({ x: event.clientX, y: event.clientY }, svgRef.current, useCanvasStore.getState().viewport)));
+  };
+  const previewBend = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (!editingRoute || !routeEdit.adding || !svgRef.current) return;
+    const point = snapCablePoint(toWorld({ x: event.clientX, y: event.clientY }, svgRef.current, useCanvasStore.getState().viewport));
+    setBendPreview(previous => previous?.x === point.x && previous.y === point.y ? previous : point);
+  };
+  const addBendOnCable = (event: React.MouseEvent<SVGSVGElement>) => {
+    if (!editingRoute || routeEdit.draft || space || readOnlyRef.current || !svgRef.current
+      || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.target instanceof Element && event.target.closest('.device-layer, .route-edit-handles, .cable-reconnect-handles')) return;
+    const point = toWorld({ x: event.clientX, y: event.clientY }, svgRef.current, useCanvasStore.getState().viewport);
+    const nearest = nearestRoutePoint(selectedRoute?.points.length ? selectedRoute.points : guidePoints, point);
+    if (!nearest || nearest.distance * useCanvasStore.getState().viewport.zoom > 12) return;
+    event.preventDefault(); event.stopPropagation();
+    gestureCancel.current?.();
+    insertBend(snapCablePoint(nearest.point));
+  };
+  const removeBend = (index: number) => {
+    saveBends(bendPoints.filter((_, i) => i !== index));
+    setRouteEdit(current => ({ ...current, bend: null, draft: null }));
+    requestAnimationFrame(() => {
+      const handles = svgRef.current?.querySelectorAll<SVGElement>('.route-bend');
+      handles?.[Math.min(index, handles.length - 1)]?.focus();
+    });
+  };
+  const dragBend = (index: number, event: React.PointerEvent<SVGElement>, run = false) => {
+    if (event.button !== 0 || !event.isPrimary || !svgRef.current || readOnlyRef.current) return;
+    event.preventDefault(); event.stopPropagation();
+    gestureCancel.current?.();
+    const circle = event.currentTarget, svg = svgRef.current, id = selectedResolvedEdge!.edge.id;
+    const store = useCanvasStore.getState(), revision = store.geometryRevision;
+    const start = toWorld({ x: event.clientX, y: event.clientY }, svg, store.viewport);
+    const original = bendPoints;
+    let pending = original, stopped = false;
+    setRouteEdit(current => ({ ...current, adding: false, bend: run ? null : index }));
+    const stop = (ev?: PointerEvent) => {
+      if (stopped || ev && ev.pointerId !== event.pointerId) return;
+      stopped = true;
+      const latest = useCanvasStore.getState();
+      if (ev?.type === 'pointerup' && circle.isConnected && latest.selectedEdgeId === id && latest.geometryRevision === revision
+        && !readOnlyRef.current && pending !== original) latest.setEdgeWaypoints(id, pending, false);
+      gestureCancel.current = null;
+      setRouteEdit(current => ({ ...current, draft: null }));
+      circle.onpointermove = null; circle.onpointerup = null; circle.onpointercancel = null; circle.onlostpointercapture = null;
+      if (circle.hasPointerCapture(event.pointerId)) circle.releasePointerCapture(event.pointerId);
+    };
+    gestureCancel.current = () => stop();
+    circle.setPointerCapture(event.pointerId);
+    circle.onpointermove = ev => {
+      if (ev.pointerId !== event.pointerId) return;
+      if (!(ev.buttons & 1)) return stop(ev);
+      const point = toWorld({ x: ev.clientX, y: ev.clientY }, svg, useCanvasStore.getState().viewport);
+      const delta = snapCablePoint({ x: point.x - start.x, y: point.y - start.y });
+      pending = moveRouteWaypoint(original, index, delta, run);
+      setRouteEdit(current => ({ ...current, draft: pending }));
+    };
+    circle.onpointerup = stop; circle.onpointercancel = stop; circle.onlostpointercapture = stop;
+  };
+  const bendKey = (index: number, event: React.KeyboardEvent<SVGElement>, run = false) => {
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault(); event.stopPropagation();
+      if (!run && !routeEdit.draft) removeBend(index);
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (routeEdit.draft) {
+      if (event.key !== 'Escape') { event.preventDefault(); event.stopPropagation(); }
+      return;
+    }
+    const x = (Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft')) * ROUTING_PITCH;
+    const y = (Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp')) * ROUTING_PITCH;
+    if (x || y) {
+      event.preventDefault(); event.stopPropagation();
+      saveBends(moveRouteWaypoint(bendPoints, index, { x, y }, run));
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault(); event.stopPropagation(); setRouteEdit(current => ({ ...current, bend: run ? null : index }));
+    }
+  };
   const selectedNodes = useMemo(() => new Set(s.selectedNodeIds), [s.selectedNodeIds]);
+  const selectedCables = useMemo(() => new Set(s.selectedEdgeIds), [s.selectedEdgeIds]);
+  const draggingCables = useMemo(() => new Set(replug?.ids), [replug?.ids]);
+  const replugEdges = useMemo(() => new Map(replug?.plan?.map(edge => [edge.id, edge])), [replug?.plan]);
   const selectedVlan = s.vlans.find(vlan => vlan.id === s.selectedVlanId);
   const highlightedNodes = useMemo(() => new Set(selectedVlan ? (graphIndex.nodesByVlanId.get(selectedVlan.id) ?? []).map(node => node.id) : []), [selectedVlan, graphIndex]);
   const spaceBoxes = useMemo(() => s.spaces.map(space => {
@@ -375,24 +739,65 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     return { ...space, x: minX, y: minY, w: maxX - minX, h: maxY - minY };
   }).filter(Boolean) as { name: string; color: string; x: number; y: number; w: number; h: number }[], [s.spaces, graphIndex, geometryIndex]);
 
-  return <div className="app">
-    {project && <header className="project-bar"><a href="/app/" aria-label={`Back to projects from ${project.title}`} title="Back to projects"><span aria-hidden="true">‹</span><b>{project.title}</b></a><span className={`save-status ${saveState}`} role="status" aria-label={saveState === 'saved' ? 'Project saved' : saveState === 'saving' ? 'Saving project' : saveState === 'conflict' ? 'Save conflict' : 'Project not saved'} title={saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : saveState === 'conflict' ? 'Conflict — reload or save a copy' : 'Not saved'}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v6h8V4M8 20v-6h8v6"/></svg></span></header>}
-    <svg ref={svgRef} className="canvas" onPointerDown={panStart} onPointerMove={moveDraft} onPointerUp={clearDraft}>
+  return <div className="app" onPointerDownCapture={cancelFocus}>
+    {project && <header className="project-bar"><a className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })} href="/app/" aria-label={`Back to projects from ${project.title}`} title="Back to projects"><ArrowLeft /></a><a className="ui-brand" href="/app/"><span className="ui-mark" aria-hidden="true"><i /><i /><i /></span><span>Iko Connect</span></a><span className="editor-header-divider" aria-hidden="true" /><b>{project.title}</b><span className={`save-status ${saveState}`} role="status" aria-label={saveState === 'saved' ? 'Project saved' : saveState === 'saving' ? 'Saving project' : saveState === 'conflict' ? 'Save conflict' : 'Project not saved'} title={saveState === 'conflict' ? 'Conflict — reload or save a copy' : undefined}>{saveState === 'saved' ? <Check /> : saveState === 'saving' ? <LoaderCircle /> : <CloudOff />}<span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : saveState === 'conflict' ? 'Save conflict' : 'Not saved'}</span></span><span className="diagram-count">{s.nodes.length} devices · {s.edges.length} cables</span>{!readOnly && <div className="history-controls"><Button variant="ghost" size="icon-sm" aria-label="Undo" title="Undo (⌘/Ctrl Z)" onClick={s.undo}><Undo2 /></Button><Button variant="ghost" size="icon-sm" aria-label="Redo" title="Redo (⇧⌘/Ctrl Z)" onClick={s.redo}><Redo2 /></Button></div>}</header>}
+    <svg ref={svgRef} className={`canvas${editingRoute && routeEdit.adding ? ' placing-bend' : ''}`} onPointerDownCapture={addBend} onPointerDown={panStart} onPointerMove={event => { moveDraft(event); previewBend(event); }} onPointerLeave={() => setBendPreview(null)} onPointerUp={clearDraft} onDoubleClick={addBendOnCable}>
       <defs>
         <filter id="nodeShadow"><feDropShadow dx="0" dy="2" stdDeviation="3" floodOpacity="0.15" /></filter>
       </defs>
-      <rect width="100%" height="100%" fill="#f8fafc" />
+      <rect width="100%" height="100%" fill="#fafafa" />
       <g transform={`translate(${s.viewport.x} ${s.viewport.y}) scale(${s.viewport.zoom})`}>
         {spaceBoxes.map(b => <g className="space-box" key={b.name} onPointerDown={readOnly ? undefined : e => dragSpace(b.name, e)}><rect x={b.x} y={b.y} width={b.w} height={b.h} fill={b.color} stroke={b.color} /><text x={b.x + 10} y={b.y + 20}>{b.name}</text></g>)}
-        <g className="cable-layer">{resolvedEdges.map(item => <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={s.selectedEdgeId === item.edge.id} dimmed={!!s.selectedEdgeId && s.selectedEdgeId !== item.edge.id} path={edgePaths.get(item.edge.id)} />)}</g>
-        <g className="device-layer">{s.nodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
-        {!readOnly && draft && <path d={straightPath(portPosition(draft.node, draft.port.id), draft.to, s.nodes, 0, portDirection(draft.node, draft.port))} fill="none" stroke="#0f172a" strokeWidth={2} strokeDasharray="6 4" />}
+        <g className="cable-layer">{resolvedEdges.map(item => {
+          const route = !automaticRouting && routeEdit.draft && item.edge.id === s.selectedEdgeId ? guideRoute : edgeRoutes.get(item.edge.id);
+          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? []} onCableDown={cableDown} />;
+        })}</g>
+        <g className="device-layer">{s.nodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
+        {cableSelectionBox && <rect className="cable-selection-box" {...{ x: cableSelectionBox.x, y: cableSelectionBox.y, width: cableSelectionBox.w, height: cableSelectionBox.h }} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+        {!readOnly && <g className="cable-reconnect-handles">{resolvedEdges.filter(item => selectedCables.has(item.edge.id)).flatMap(item => (['source', 'target'] as const).map(end => <circle key={`${item.edge.id}-${end}`} className="cable-end" data-node-id={end === 'source' ? item.sourceNode.id : item.targetNode.id} data-port-id={end === 'source' ? item.sourcePort.id : item.targetPort.id} cx={item[end].x} cy={item[end].y} r={12 / s.viewport.zoom} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Reconnect ${end} of ${item.edge.label || item.sourcePort.label}`} onPointerDown={event => startReplug(s.selectedEdgeIds, end, event)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); startReplug(s.selectedEdgeIds, end); } }} />))}</g>}
+        {replug && <g className="cable-reconnect-preview" pointerEvents="none">{routeInputs.filter(input => draggingCables.has(input.id)).map(input => {
+          const planned = replugEdges.get(input.id);
+          const node = planned && graphIndex.nodeById.get(replug.end === 'source' ? planned.sourceNodeId : planned.targetNodeId);
+          const portId = planned && (replug.end === 'source' ? planned.sourcePortId : planned.targetPortId);
+          const point = node && portId ? portPosition(node, portId) : replug.to;
+          const port = node?.ports.find(port => port.id === portId);
+          const route = routeManualConnection({ ...input, [replug.end]: point, [`${replug.end}Side`]: node && port ? portDirection(node, port) : input[`${replug.end}Side`] });
+          return <g key={input.id}><path d={route.path} fill="none" stroke={replug.plan ? '#16a34a' : '#2563eb'} strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />{node && <circle cx={point.x} cy={point.y} r={10 / s.viewport.zoom} fill="none" stroke="#16a34a" strokeWidth={2} vectorEffect="non-scaling-stroke" />}</g>;
+        })}</g>}
+        {editingRoute && !replug && <g className="route-edit-handles" aria-label="Cable route bends">
+          {(placementGuide || automaticRouting && routeEdit.draft || !selectedRoute?.path) && <path className="route-edit-guide" d={(placementGuide ?? guideRoute)?.path} fill="none" stroke="#2563eb" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+          {placementGuide && bendPreview && <circle className="route-bend-preview" cx={bendPreview.x} cy={bendPreview.y} r={9 / s.viewport.zoom} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+          {bendPoints.slice(0, -1).map((point, i) => {
+            const next = bendPoints[i + 1];
+            if (point.x !== next.x && point.y !== next.y || Math.abs(point.x - next.x) + Math.abs(point.y - next.y) < 32 / s.viewport.zoom) return null;
+            const horizontal = point.y === next.y, x = (point.x + next.x) / 2, y = (point.y + next.y) / 2;
+            const width = horizontal ? 28 : 16, height = horizontal ? 16 : 28;
+            return <g key={i}>
+              <rect className={`route-run ${horizontal ? 'horizontal' : 'vertical'}`} role="button" tabIndex={0} aria-label={`Run ${i + 1}: drag or use arrow keys to move ${horizontal ? 'up or down' : 'left or right'}.`} x={x - width / 2 / s.viewport.zoom} y={y - height / 2 / s.viewport.zoom} width={width / s.viewport.zoom} height={height / s.viewport.zoom} rx={6 / s.viewport.zoom} vectorEffect="non-scaling-stroke" onFocus={() => setRouteEdit(current => ({ ...current, bend: null }))} onPointerDown={event => dragBend(i, event, true)} onKeyDown={event => bendKey(i, event, true)}><title>Drag to move this segment {horizontal ? 'up or down' : 'left or right'}</title></rect>
+              <g transform={`translate(${x} ${y}) scale(${1 / s.viewport.zoom})`} pointerEvents="none" aria-hidden="true"><path d={horizontal ? 'M0 -5 V5 M-3 -2 L0 -5 L3 -2 M-3 2 L0 5 L3 2' : 'M-5 0 H5 M-2 -3 L-5 0 L-2 3 M2 -3 L5 0 L2 3'} fill="none" stroke="#2563eb" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" /></g>
+            </g>;
+          })}
+          {bendPoints.map((point, i) => <circle key={i} className={`route-bend${routeEdit.bend === i ? ' active' : ''}`} role="button" tabIndex={0} aria-label={`Bend ${i + 1}: ${point.x}, ${point.y}. Drag or arrow keys move; double-click or Delete removes.`} cx={point.x} cy={point.y} r={9 / s.viewport.zoom} vectorEffect="non-scaling-stroke" onFocus={() => setRouteEdit(current => ({ ...current, bend: i }))} onPointerDown={event => dragBend(i, event)} onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); gestureCancel.current?.(); removeBend(i); }} onKeyDown={event => bendKey(i, event)}><title>Drag to move this bend · Double-click to remove</title></circle>)}
+        </g>}
+        {!readOnly && draft && <path d={automaticRouting ? straightPath(portPosition(draft.node, draft.port.id), draft.to, s.nodes, 0, portDirection(draft.node, draft.port)) : routeManualConnection({ id: 'draft', source: portPosition(draft.node, draft.port.id), target: draft.to, sourceNodeId: draft.node.id, targetNodeId: '', sourceSide: portDirection(draft.node, draft.port) }).path} fill="none" stroke="#0f172a" strokeWidth={2} strokeDasharray="6 4" />}
       </g>
     </svg>
-    <div className="zoom-controls"><button onClick={() => s.setViewport({ ...s.viewport, zoom: Math.min(3, s.viewport.zoom * 1.2) })}>+</button><button onClick={() => s.setViewport({ ...s.viewport, zoom: Math.max(.2, s.viewport.zoom / 1.2) })}>−</button><button onClick={fit}>Fit</button><button onClick={() => s.setViewport({ x: 0, y: 0, zoom: 1 })}>100%</button></div>
-    {!readOnly && <FloatingToolbar svgRef={svgRef} projectId={project?.id} onOpenCanvas={openDocument} onAutoAlign={() => { s.autoAlign(); requestAnimationFrame(fit); }} />}
-    {selectedResolvedEdge && <aside className="connection-info" aria-label="Selected cable connection"><header><div><b>Connection</b><span>{SIGNAL_TYPES[selectedResolvedEdge.sourcePort.signalType].label}</span></div>{!readOnly && <button aria-label="Close connection details" title="Close" onClick={() => s.selectEdge(null)}>×</button>}</header><div className="connection-route"><section><small>From</small><strong>{selectedResolvedEdge.sourceNode.label}</strong><span>{selectedResolvedEdge.sourcePort.label}</span></section><span className="connection-arrow" aria-hidden="true">→</span><section><small>To</small><strong>{selectedResolvedEdge.targetNode.label}</strong><span>{selectedResolvedEdge.targetPort.label}</span></section></div></aside>}
-    {routing && !s.draggingNodeId && <div className="routing-badge">Routing cables…</div>}
+    <div className="zoom-controls" aria-label="Canvas controls"><Button variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.min(3, s.viewport.zoom * 1.2) })}><Plus /></Button><Button variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.max(.2, s.viewport.zoom / 1.2) })}><Minus /></Button><Button variant="ghost" size="sm" onClick={fit} title="Fit entire diagram (Shift+Z)" aria-keyshortcuts="Shift+Z"><Maximize2 />Fit</Button><Button variant="ghost" size="sm" onClick={() => s.setViewport({ x: 0, y: 0, zoom: 1 })}>100%</Button><div className="routing-toggle" title="Off: draw manual bends without obstacle avoidance or automatic detours"><Switch id="automatic-routing" aria-label="Automatic routing" checked={automaticRouting} onCheckedChange={toggleAutomaticRouting} /><label htmlFor="automatic-routing">Automatic routing</label></div><NativeSelect size="sm" className="cable-highlight-select" aria-label="Highlight cable type" title={highlightOption ? `${highlightOption.label}: ${highlightOption.count} matching cables` : `All ${resolvedEdges.length} cables`} value={highlightOption?.id ?? ''} onChange={event => setCableHighlight(parseHighlight(event.currentTarget.value))}><NativeSelectOption value="">All cables · {resolvedEdges.length}</NativeSelectOption>{highlightGroups.map(group => <NativeSelectOptGroup key={group.label} label={group.label}>{group.options.map(option => <NativeSelectOption key={option.id} value={option.id}>{option.label} · {option.count}</NativeSelectOption>)}</NativeSelectOptGroup>)}</NativeSelect></div>
+    {!readOnly && <FloatingToolbar svgRef={svgRef} projectId={project?.id} onOpenCanvas={openDocument} onAutoAlign={() => { s.autoAlign(); fitAfterRouting.current ||= !!s.edges.length && useCanvasStore.getState().geometryRevision !== s.geometryRevision; requestAnimationFrame(fit); }} />}
+    {(replug || replugNotice) && <div className="cable-reconnect-status" role="status">{replug ? replug.plan ? `Drop to reconnect ${replug.ids.length} cables to ${graphIndex.nodeById.get(replug.nodeId!)?.label}. Green rings show destination ports.` : replug.error ?? 'Choose a destination port. Escape cancels.' : replugNotice}</div>}
+    {s.selectedEdgeIds.length > 1 && !readOnly && !replug && <aside className="connection-info" aria-label="Selected cables"><header><b>{s.selectedEdgeIds.length} cables selected</b><Button variant="ghost" size="icon-sm" aria-label="Clear cable selection" onClick={() => s.selectEdge(null)}><X /></Button></header><p className="cable-batch-hint">Drag a cable or its endpoint to reconnect the whole selection. Ports are assigned in order; manual bends stay fixed.</p><div className="route-editor-actions"><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'source')}>Reconnect sources</Button><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'target')}>Reconnect targets</Button></div></aside>}
+    {selectedResolvedEdge && !replug && <aside className="connection-info" aria-label="Selected cable connection"><header><div><b>Connection</b><span>{SIGNAL_TYPES[selectedResolvedEdge.sourcePort.signalType].label}</span></div>{!readOnly && <Button variant="ghost" size="icon-sm" aria-label="Close connection details" title="Close" onClick={() => s.selectEdge(null)}><X /></Button>}</header><div className="connection-route"><section><small>From</small><strong>{selectedResolvedEdge.sourceNode.label}</strong><span>{selectedResolvedEdge.sourcePort.label}</span></section><span className="connection-arrow" aria-hidden="true">→</span><section><small>To</small><strong>{selectedResolvedEdge.targetNode.label}</strong><span>{selectedResolvedEdge.targetPort.label}</span></section></div>
+      {!readOnly && <section className="route-editor" aria-label="Manual cable routing">
+        <div className="route-editor-actions">
+          {editingRoute && <><Button variant="outline" size="sm" aria-pressed={routeEdit.adding} disabled={bendPoints.length >= 256} onClick={() => setRouteEdit(current => ({ ...current, adding: !current.adding }))}>{routeEdit.adding ? 'Cancel add bend' : 'Add bend'}</Button><Button variant="outline" size="sm" disabled={routeEdit.bend === null || routeEdit.draft !== null} onClick={() => routeEdit.bend !== null && removeBend(routeEdit.bend)}>Remove bend</Button></>}
+          <Button variant="outline" size="sm" disabled={!selectedResolvedEdge.edge.waypoints?.length} onClick={() => { useCanvasStore.getState().resetEdgeRoute(selectedResolvedEdge.edge.id); setRouteEdit(idleRouteEdit); }}>{automaticRouting ? 'Reset to automatic' : 'Clear bends'}</Button>
+        </div>
+        <p className="route-editor-hint">{routeEdit.adding ? 'Move the pointer to preview a bend, then click to place it. Escape cancels.' : 'Double-click a cable to add a bend. Drag a circle to move a bend, or an arrow handle to shift a segment. Double-click a bend to remove it.'}</p>
+        {!selectedRoute?.path && !routing && <p className="route-editor-warning" role="status">Route blocked. Edit the bends to clear components and other cables. Dashed lines are an editing guide, not a valid cable.</p>}
+        {bendPoints.length > 256 && <p className="route-editor-warning">This route exceeds the 256-bend editing limit.</p>}
+      </section>}
+    </aside>}
+    {automaticRouting && routing && !s.draggingNodeId && <div className="routing-badge">Routing cables…</div>}
     {readOnly && <div className="read-only-badge">Read-only view</div>}
   </div>;
 }

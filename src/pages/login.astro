@@ -1,6 +1,7 @@
 ---
-import { authenticateUser, createSession, isSameOrigin } from '../server/auth';
+import { allowAuthAttempt, authenticateUser, createSession, isSameOrigin } from '../server/auth';
 import '../styles/account.css';
+import { buttonVariants } from '../components/ui/button';
 
 let error = '';
 const requestedNext = Astro.url.searchParams.get('next') ?? '/app/';
@@ -15,6 +16,8 @@ if (Astro.request.method === 'POST') {
   const safeNext = submittedNext.startsWith('/app/') || submittedNext === '/app' ? submittedNext : '/app/';
   if (!isSameOrigin(Astro.request)) error = 'The request could not be verified. Please try again.';
   else {
+    const retryAfter = allowAuthAttempt(Astro.clientAddress);
+    if (retryAfter) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retryAfter) } });
     const user = await authenticateUser(email, password);
     if (user) { createSession(user.id, Astro.cookies); return Astro.redirect(safeNext, 303); }
     error = 'Email or password is incorrect.';
@@ -33,19 +36,19 @@ if (Astro.request.method === 'POST') {
   </head>
   <body>
     <main class="auth-shell">
-      <a class="auth-brand" href="/"><span class="auth-mark"><i></i><i></i><i></i></span>Iko Connect</a>
+      <a class="ui-brand" href="/"><span class="ui-mark" aria-hidden="true"><i></i><i></i><i></i></span>Iko Connect</a>
       <section class="auth-card">
-        <header><span class="auth-icon" aria-hidden="true">↗</span><p>Welcome back</p><h1>Sign in to your workspace.</h1><span>Open your projects and continue where you left off.</span></header>
+        <header><h1>Sign in</h1><p>Welcome back. Open your workspace to continue.</p></header>
         {error && <div class="auth-error" role="alert">{error}</div>}
         <form method="post">
           <input type="hidden" name="next" value={nextPath} />
-          <label>Email address<input type="email" name="email" value={email} autocomplete="email" maxlength="254" required autofocus /></label>
-          <label>Password<input type="password" name="password" autocomplete="current-password" maxlength="256" required /></label>
-          <button type="submit">Sign in <span aria-hidden="true">→</span></button>
+          <label>Email address<input class="form-input" type="email" name="email" value={email} autocomplete="email" maxlength="254" required autofocus /></label>
+          <label>Password<input class="form-input" type="password" name="password" autocomplete="current-password" maxlength="256" required /></label>
+          <button data-slot="button" class={buttonVariants()} type="submit">Sign in</button>
         </form>
         <footer>New to Iko Connect? <a href="/register/">Create an account</a></footer>
       </section>
-      <p class="auth-note">Your session uses a secure, HTTP-only cookie.</p>
+      <p class="auth-note">Your projects are private to your account.</p>
     </main>
   </body>
 </html>

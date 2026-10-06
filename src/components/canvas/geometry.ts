@@ -1,4 +1,6 @@
 import type { Node, Port, XY } from '../../types/graph';
+import { CABLE_CATEGORIES, CABLE_CATEGORY_SPACING, cableLaneSpacing } from '../../graph/cableCategories';
+import type { CableCategory } from '../../graph/cableCategories';
 
 export const GRID = 24;
 export const HALF_GRID = GRID / 2;
@@ -14,8 +16,9 @@ export const ROUTING_PITCH = 8;
 
 export const snapToGrid = (n: number) => Math.round(n / GRID) * GRID;
 export const snapToHalfGrid = (n: number) => Math.round(n / HALF_GRID) * HALF_GRID;
-/** Space for this many independent fan-out lanes on both sides of a corridor. */
-export const cableCorridorGap = (lanes: number) => Math.max(GRID * 3, (lanes + 1) * GRID);
+/** Two connector leads plus routing-lane pitch, rounded to the component grid. */
+export const cableCorridorGap = (lanes: number) => Math.max(GRID * 3,
+  Math.ceil((2 * Math.ceil(PORT_MARGIN / ROUTING_PITCH) * ROUTING_PITCH + Math.max(0, lanes - 1) * CABLE_LANE_SPACING) / GRID) * GRID);
 export const snapXY = (p: XY): XY => ({ x: snapToGrid(p.x), y: snapToGrid(p.y) });
 
 const groupName = (label: string) => label.replace(/\s+\d+$/, '');
@@ -23,26 +26,27 @@ const groupGapsBefore = (ports: { label: string }[], i: number) => ports.slice(1
 const sideHeight = (ports: { label: string }[]) => Math.max(MIN_ROWS, ports.length) * ROW_HEIGHT + groupGapsBefore(ports, ports.length - 1) * GROUP_GAP;
 
 export const isSinglePortNode = (node: Node) => node.ports.length === 1;
+export const isEthernetRail = (_node: Node, port: Port) => port.signalType === 'ethernet';
 export const isEthernetSwitch = (node: Node) => node.layout === 'ethernet-switch';
 export const SWITCH_PORT_PITCH = GRID;
 const longestEthernetLabel = (node: Node) => Math.max(1, ...node.ports.filter(port => port.signalType === 'ethernet').flatMap(port => [port.label, ...(port.aliases ?? [])]).map(label => label.length));
 export const ethernetPortPitch = (node: Node) => isEthernetSwitch(node) ? SWITCH_PORT_PITCH : Math.max(SWITCH_PORT_PITCH, Math.ceil((longestEthernetLabel(node) * 3 + 6) / HALF_GRID) * HALF_GRID);
 export const ethernetLabelDepth = (node: Node) => isEthernetSwitch(node) ? GRID * 2 : Math.max(GRID * 2, Math.ceil((longestEthernetLabel(node) * 4.25 + 18) / GRID) * GRID);
-export const portSide = (port: Pick<Port, 'side' | 'position'>): 'input' | 'output' => port.side === 'bidirectional' ? (port.position === 'right' || port.position === 'bottom' ? 'output' : 'input') : port.side;
+export const portSide = (port: Pick<Port, 'side' | 'position'> & Partial<Pick<Port, 'signalType'>>, layout?: Node['layout']): 'input' | 'output' => layout === 'ethernet-switch' ? (port.signalType === 'ethernet' || port.position === 'bottom' ? 'output' : 'input') : port.side === 'bidirectional' ? (port.position === 'right' || port.position === 'bottom' ? 'output' : 'input') : port.side;
 export type PortFace = 'north' | 'east' | 'south' | 'west';
-const switchFace = (port: Port): PortFace => port.position === 'bottom' ? 'south' : 'north';
+const switchFace = (port: Port): PortFace => port.signalType === 'ethernet' || port.position === 'bottom' ? 'south' : 'north';
 const switchRailSize = (node: Node) => Math.max(1, ...(['north', 'south'] as const).map(face => node.ports.filter(port => switchFace(port) === face).length));
 const railNodeWidth = (ports: number, pitch: number) => {
   const span = Math.max(0, ports - 1) * pitch, minimum = Math.max(NODE_WIDTH, (ports + 1) * pitch);
   return span + Math.ceil((minimum - span) / GRID) * GRID;
 };
 export const nodeWidth = (node: Node) => {
-  const ethernet = node.ports.filter(port => port.signalType === 'ethernet').length, pitch = ethernetPortPitch(node);
+  const ethernet = node.ports.filter(port => isEthernetRail(node, port)).length, pitch = ethernetPortPitch(node);
   return isEthernetSwitch(node) ? railNodeWidth(switchRailSize(node), pitch) : ethernet ? railNodeWidth(ethernet, pitch) : NODE_WIDTH;
 };
-export const portDirection = (node: Node, port: Port): PortFace => isEthernetSwitch(node) ? switchFace(port) : port.signalType === 'ethernet' ? 'south' : port.side === 'input' ? 'west' : port.side === 'output' ? 'east' : port.position === 'right' ? 'east' : 'west';
+export const portDirection = (node: Node, port: Port): PortFace => isEthernetSwitch(node) ? switchFace(port) : isEthernetRail(node, port) ? 'south' : portSide(port) === 'input' ? 'west' : 'east';
 export const nodeHeight = (node: Node) => {
-  const ethernet = node.ports.some(port => port.signalType === 'ethernet'), sidePorts = node.ports.filter(port => port.signalType !== 'ethernet');
+  const ethernet = node.ports.some(port => isEthernetRail(node, port)), sidePorts = node.ports.filter(port => !isEthernetRail(node, port));
   if (isEthernetSwitch(node)) {
     const rails = Number(node.ports.some(port => switchFace(port) === 'north')) + Number(node.ports.some(port => switchFace(port) === 'south'));
     return Math.max(100, ethernetLabelDepth(node) * Math.max(1, rails) + 40);
@@ -68,13 +72,13 @@ export const portPosition = (node: Node, portId: string): XY => {
     const pitch = ethernetPortPitch(node), railWidth = (rail.length - 1) * pitch, start = (nodeWidth(node) - railWidth) / 2;
     return { x: node.position.x + start + i * pitch, y: node.position.y + (top ? 0 : nodeHeight(node)) };
   }
-  if (port.signalType === 'ethernet') {
-    const rail = node.ports.filter(item => item.signalType === 'ethernet'), i = Math.max(0, rail.findIndex(item => item.id === portId)), pitch = ethernetPortPitch(node);
+  if (isEthernetRail(node, port)) {
+    const rail = node.ports.filter(item => isEthernetRail(node, item)), i = Math.max(0, rail.findIndex(item => item.id === portId)), pitch = ethernetPortPitch(node);
     return { x: node.position.x + (nodeWidth(node) - pitch * (rail.length - 1)) / 2 + i * pitch, y: node.position.y + nodeHeight(node) };
   }
   const side = portSide(port);
   if (isSinglePortNode(node)) return { x: node.position.x + (side === 'input' ? 0 : nodeWidth(node)), y: node.position.y + GRID };
-  const sidePorts = node.ports.filter(p => p.signalType !== 'ethernet' && portSide(p) === side);
+  const sidePorts = node.ports.filter(p => !isEthernetRail(node, p) && portSide(p) === side);
   const i = Math.max(0, sidePorts.findIndex(p => p.id === portId));
   return { x: node.position.x + (side === 'input' ? 0 : nodeWidth(node)), y: node.position.y + HEADER_HEIGHT + 18 + i * ROW_HEIGHT + groupGapsBefore(sidePorts, i) * GROUP_GAP };
 };
@@ -95,7 +99,7 @@ export const cableObstacleRect = (node: Node, margin = HALF_GRID): Rect => {
     const stripe = switchNameStripeY(node);
     if (stripe === 0) top += GRID;
     else if (stripe + 40 === nodeHeight(node)) bottom += GRID;
-  } else if (isSinglePortNode(node) && !node.ports.some(port => port.signalType === 'ethernet')) {
+  } else if (isSinglePortNode(node) && !node.ports.some(port => isEthernetRail(node, port))) {
     if (portSide(node.ports[0]) === 'input') right += GRID;
     else left += GRID;
   } else top += GRID;
@@ -126,8 +130,13 @@ const leadPoint = (point: XY, side: PortSide, margin: number): XY => {
   if (side === 'south') return { x: point.x, y: point.y + margin };
   return { x: point.x + (side === 'input' || side === 'west' ? -margin : margin), y: point.y };
 };
+const followsFace = (from: XY, to: XY, side: PortSide) => {
+  const outward = leadPoint(from, side, 1);
+  return axis(side) === 'H' ? from.y === to.y && (to.x - from.x) * (outward.x - from.x) > 0
+    : from.x === to.x && (to.y - from.y) * (outward.y - from.y) > 0;
+};
 const snapValue = (value: number, gridSize?: number) => gridSize && gridSize > 0 ? Math.round(value / gridSize) * gridSize : value;
-const addOrthogonal = (points: XY[], target: XY) => {
+export const addOrthogonal = (points: XY[], target: XY) => {
   const from = points.at(-1)!;
   if (samePoint(from, target)) return;
   if (from.x !== target.x && from.y !== target.y) points.push({ x: target.x, y: from.y });
@@ -157,6 +166,25 @@ export const simplifyOrthogonalPoints = (input: XY[]): XY[] => {
 export const isOrthogonalPath = (points: XY[]) => points.every(point => Number.isFinite(point.x) && Number.isFinite(point.y)) && points.slice(1).every((point, i) => point.x === points[i].x || point.y === points[i].y);
 export const pointsToSvgPath = (input: XY[]) => simplifyOrthogonalPoints(input).map((point, i, points) => i ? (point.x === points[i - 1].x ? `V${point.y}` : `H${point.x}`) : `M${point.x},${point.y}`).join(' ');
 export const pointsToHV = pointsToSvgPath;
+
+/** Presentation only: routing, waypoints, and crossing reports remain orthogonal. */
+export const pointsToRoundedSvgPath = (input: XY[]) => {
+  const points = simplifyOrthogonalPoints(input);
+  if (points.length < 3) return pointsToSvgPath(points);
+  const commands = [`M${points[0].x},${points[0].y}`];
+  for (let i = 1; i < points.length - 1; i++) {
+    const previous = points[i - 1], corner = points[i], next = points[i + 1];
+    const radius = Math.min(CABLE_LANE_SPACING / 2,
+      (Math.abs(previous.x - corner.x) + Math.abs(previous.y - corner.y)) / 2,
+      (Math.abs(next.x - corner.x) + Math.abs(next.y - corner.y)) / 2);
+    const before = { x: corner.x + Math.sign(previous.x - corner.x) * radius, y: corner.y + Math.sign(previous.y - corner.y) * radius };
+    const after = { x: corner.x + Math.sign(next.x - corner.x) * radius, y: corner.y + Math.sign(next.y - corner.y) * radius };
+    commands.push(previous.x === corner.x ? `V${before.y}` : `H${before.x}`, `Q${corner.x},${corner.y} ${after.x},${after.y}`);
+  }
+  const last = points.at(-1)!;
+  commands.push(points.at(-2)!.x === last.x ? `V${last.y}` : `H${last.x}`);
+  return commands.join(' ');
+};
 
 const routeCost = (sourceLead: XY, targetLead: XY, laneY: number) => Math.abs(sourceLead.y - laneY) + Math.abs(sourceLead.x - targetLead.x) + Math.abs(targetLead.y - laneY);
 const pathLength = (points: XY[]) => points.slice(1).reduce((sum, point, i) => sum + Math.abs(point.x - points[i].x) + Math.abs(point.y - points[i].y), 0);
@@ -201,7 +229,7 @@ export const routeOrthogonalConnection = (rawSource: XY, rawTarget: XY, options:
   return simplifyOrthogonalPoints([source, sourceLead, { x: sourceLaneX, y: sourceLead.y }, { x: sourceLaneX, y: laneY }, { x: targetLaneX, y: laneY }, { x: targetLaneX, y: targetLead.y }, targetLead, target]);
 };
 
-export type EdgeRouteInput = { id: string; source: XY; target: XY; sourceNodeId: string; targetNodeId: string; sourceSide?: PortSide; targetSide?: PortSide; waypoints?: XY[] };
+export type EdgeRouteInput = { id: string; source: XY; target: XY; sourceNodeId: string; targetNodeId: string; sourceSide?: PortSide; targetSide?: PortSide; waypoints?: XY[]; category?: CableCategory };
 export type CableCrossing = { point: XY; withEdgeId: string; segmentIndex: number };
 export type RoutedEdge = { id: string; status: 'routed' | 'unroutable'; points: XY[]; path: string; crossings: CableCrossing[] };
 export type OccupiedRoute = { edge: EdgeRouteInput; points: XY[] };
@@ -217,7 +245,32 @@ export type RouteEdgesOptions = {
   ripUpIterations?: number;
   /** Already-routed cables that participate in occupancy but are not rerouted. */
   occupiedRoutes?: OccupiedRoute[];
+  stats?: RoutingStats;
 };
+
+/** Optional per-request counters; never influences routing decisions. */
+export type RoutingStats = {
+  searches: number;
+  envelopes: number;
+  expandedStates: number;
+  peakQueue: number;
+  obstacleQueries: number;
+  occupancyQueries: number;
+  directRoutes: number;
+  quickRoutes: number;
+  sparseSearches: number;
+  denseFallbacks: number;
+  noCrossMs: number;
+  crossingMs: number;
+  envelopeMs: number[];
+  edgeMs: Record<string, number>;
+  passMs: number[];
+};
+export const createRoutingStats = (): RoutingStats => ({
+  searches: 0, envelopes: 0, expandedStates: 0, peakQueue: 0, obstacleQueries: 0, occupancyQueries: 0,
+  directRoutes: 0, quickRoutes: 0, sparseSearches: 0, denseFallbacks: 0,
+  noCrossMs: 0, crossingMs: 0, envelopeMs: [0, 0, 0], edgeMs: Object.create(null), passMs: [],
+});
 
 export type OrthogonalSegment = { a: XY; b: XY };
 export type SegmentRelation = 'none' | 'touch' | 'crossing' | 'overlap' | 'too-close';
@@ -230,13 +283,17 @@ const pointOnSegment = (segment: OrthogonalSegment, point: XY) => segment.a.x ==
   ? point.x === segment.a.x && inClosedInterval(point.y, segment.a.y, segment.b.y)
   : point.y === segment.a.y && inClosedInterval(point.x, segment.a.x, segment.b.x);
 
-/** Complete relation for two finite orthogonal segments. */
-export const segmentRelation = (first: OrthogonalSegment, second: OrthogonalSegment, spacing = CABLE_LANE_SPACING): SegmentRelation => {
+/** Finite segment relation; cornerSpacing also checks clearance around finite ends. */
+export const segmentRelation = (first: OrthogonalSegment, second: OrthogonalSegment, spacing = CABLE_LANE_SPACING, cornerSpacing = 0): SegmentRelation => {
   const aVertical = first.a.x === first.b.x, bVertical = second.a.x === second.b.x;
   if (aVertical !== bVertical) {
     const vertical = aVertical ? first : second, horizontal = aVertical ? second : first;
     const point = { x: vertical.a.x, y: horizontal.a.y };
-    if (!pointOnSegment(vertical, point) || !pointOnSegment(horizontal, point)) return 'none';
+    if (!pointOnSegment(vertical, point) || !pointOnSegment(horizontal, point)) {
+      const dx = Math.max(Math.min(horizontal.a.x, horizontal.b.x) - point.x, point.x - Math.max(horizontal.a.x, horizontal.b.x), 0);
+      const dy = Math.max(Math.min(vertical.a.y, vertical.b.y) - point.y, point.y - Math.max(vertical.a.y, vertical.b.y), 0);
+      return dx < cornerSpacing && dy < cornerSpacing ? 'too-close' : 'none';
+    }
     const atEndpoint = samePoint(point, vertical.a) || samePoint(point, vertical.b) || samePoint(point, horizontal.a) || samePoint(point, horizontal.b);
     return atEndpoint ? 'touch' : 'crossing';
   }
@@ -250,8 +307,14 @@ export const segmentRelation = (first: OrthogonalSegment, second: OrthogonalSegm
     if (overlap === 0) return 'touch';
     return Math.min(Math.abs(a1 - b2), Math.abs(b1 - a2)) < spacing ? 'too-close' : 'none';
   }
-  return overlap > 0 && Math.abs(firstTrack - secondTrack) < spacing ? 'too-close' : 'none';
+  const distance = Math.abs(firstTrack - secondTrack);
+  return overlap > 0 && distance < spacing || overlap > -cornerSpacing && distance < cornerSpacing ? 'too-close' : 'none';
 };
+
+// Application cables have categories; retain legacy unclassified fixture geometry.
+// Adjacent legs of the same manual route are not separate crowded cables.
+const cableRelation = (first: CableSegment, second: CableSegment, spacing: number) => segmentRelation(first, second, spacing,
+  first.edge.id !== second.edge.id && (first.edge.category || second.edge.category) ? spacing : 0);
 
 const cableSegments = (points: XY[], edge: EdgeRouteInput): CableSegment[] => points.slice(1).flatMap((b, i) => samePoint(points[i], b) ? [] : [{ a: points[i], b, edge, index: i }]);
 const segmentHitsRect = ({ a, b }: OrthogonalSegment, rect: Rect) => a.x === b.x
@@ -269,30 +332,14 @@ const sharedAttachment = (a: CableSegment, b: CableSegment, margin: number) => {
 
 /** Track-indexed occupancy used by A* and rebuilt during deterministic rip-up passes. */
 const OCCUPANCY_BUCKET = ROUTING_PITCH * 8;
-const bucketRange = (minimum: number, maximum: number) => {
-  const values: number[] = [];
-  for (let value = Math.floor(minimum / OCCUPANCY_BUCKET); value <= Math.floor(maximum / OCCUPANCY_BUCKET); value++) values.push(value);
-  return values;
-};
 class TrackOccupancy {
-  readonly horizontal = new Map<number, CableSegment[]>();
-  readonly vertical = new Map<number, CableSegment[]>();
   readonly segments: CableSegment[] = [];
-  readonly xCoordinates: number[] = [];
-  readonly yCoordinates: number[] = [];
   private readonly buckets = new Map<string, CableSegment[]>();
 
   addAll(segments: CableSegment[]) {
     for (const segment of segments) {
       this.segments.push(segment);
-      this.xCoordinates.push(segment.a.x, segment.b.x);
-      this.yCoordinates.push(segment.a.y, segment.b.y);
-      const tracks = segment.a.x === segment.b.x ? this.vertical : this.horizontal;
-      const coordinate = segment.a.x === segment.b.x ? segment.a.x : segment.a.y;
-      const entries = tracks.get(coordinate) ?? [];
-      entries.push(segment);
-      tracks.set(coordinate, entries);
-      for (const x of bucketRange(Math.min(segment.a.x, segment.b.x), Math.max(segment.a.x, segment.b.x))) for (const y of bucketRange(Math.min(segment.a.y, segment.b.y), Math.max(segment.a.y, segment.b.y))) {
+      for (let x = Math.floor(Math.min(segment.a.x, segment.b.x) / OCCUPANCY_BUCKET); x <= Math.floor(Math.max(segment.a.x, segment.b.x) / OCCUPANCY_BUCKET); x++) for (let y = Math.floor(Math.min(segment.a.y, segment.b.y) / OCCUPANCY_BUCKET); y <= Math.floor(Math.max(segment.a.y, segment.b.y) / OCCUPANCY_BUCKET); y++) {
         const key = `${x},${y}`, bucket = this.buckets.get(key) ?? [];
         bucket.push(segment);
         this.buckets.set(key, bucket);
@@ -303,7 +350,7 @@ class TrackOccupancy {
   nearby(segment: OrthogonalSegment, spacing: number): CableSegment[] {
     if (!this.segments.length) return [];
     const found = new Set<CableSegment>();
-    for (const x of bucketRange(Math.min(segment.a.x, segment.b.x) - spacing, Math.max(segment.a.x, segment.b.x) + spacing)) for (const y of bucketRange(Math.min(segment.a.y, segment.b.y) - spacing, Math.max(segment.a.y, segment.b.y) + spacing)) {
+    for (let x = Math.floor((Math.min(segment.a.x, segment.b.x) - spacing) / OCCUPANCY_BUCKET); x <= Math.floor((Math.max(segment.a.x, segment.b.x) + spacing) / OCCUPANCY_BUCKET); x++) for (let y = Math.floor((Math.min(segment.a.y, segment.b.y) - spacing) / OCCUPANCY_BUCKET); y <= Math.floor((Math.max(segment.a.y, segment.b.y) + spacing) / OCCUPANCY_BUCKET); y++) {
       for (const occupied of this.buckets.get(`${x},${y}`) ?? []) found.add(occupied);
     }
     return [...found];
@@ -313,7 +360,7 @@ class TrackOccupancy {
 class RectIndex {
   private readonly buckets = new Map<string, Rect[]>();
   constructor(rects: Rect[]) {
-    for (const rect of rects) for (const x of bucketRange(rect.x, rect.x + rect.w)) for (const y of bucketRange(rect.y, rect.y + rect.h)) {
+    for (const rect of rects) for (let x = Math.floor(rect.x / OCCUPANCY_BUCKET); x <= Math.floor((rect.x + rect.w) / OCCUPANCY_BUCKET); x++) for (let y = Math.floor(rect.y / OCCUPANCY_BUCKET); y <= Math.floor((rect.y + rect.h) / OCCUPANCY_BUCKET); y++) {
       const key = `${x},${y}`, bucket = this.buckets.get(key) ?? [];
       bucket.push(rect);
       this.buckets.set(key, bucket);
@@ -322,7 +369,7 @@ class RectIndex {
   nearby(segment: OrthogonalSegment) {
     if (!this.buckets.size) return [];
     const found = new Set<Rect>();
-    for (const x of bucketRange(Math.min(segment.a.x, segment.b.x), Math.max(segment.a.x, segment.b.x))) for (const y of bucketRange(Math.min(segment.a.y, segment.b.y), Math.max(segment.a.y, segment.b.y))) {
+    for (let x = Math.floor(Math.min(segment.a.x, segment.b.x) / OCCUPANCY_BUCKET); x <= Math.floor(Math.max(segment.a.x, segment.b.x) / OCCUPANCY_BUCKET); x++) for (let y = Math.floor(Math.min(segment.a.y, segment.b.y) / OCCUPANCY_BUCKET); y <= Math.floor(Math.max(segment.a.y, segment.b.y) / OCCUPANCY_BUCKET); y++) {
       for (const rect of this.buckets.get(`${x},${y}`) ?? []) found.add(rect);
     }
     return [...found];
@@ -343,6 +390,8 @@ type SearchState = {
   estimate: number;
   /** Forces a route to clear a crossed cable before it may turn. */
   crossingClearance: number;
+  /** Minimum straight run between bends, including non-grid terminal tracks. */
+  turnClearance: number;
   previous?: SearchState;
 };
 class MinHeap {
@@ -377,7 +426,7 @@ class MinHeap {
   }
 }
 
-const outwardLead = (point: XY, side: PortSide, margin: number, obstacle?: Rect): XY => {
+export const outwardLead = (point: XY, side: PortSide, margin: number, obstacle?: Rect): XY => {
   if (side === 'north') return { x: point.x, y: Math.floor(Math.min(point.y - margin, obstacle?.y ?? Infinity) / ROUTING_PITCH) * ROUTING_PITCH };
   if (side === 'south') return { x: point.x, y: Math.ceil(Math.max(point.y + margin, obstacle ? obstacle.y + obstacle.h : -Infinity) / ROUTING_PITCH) * ROUTING_PITCH };
   if (side === 'input' || side === 'west') return { x: Math.floor(Math.min(point.x - margin, obstacle?.x ?? Infinity) / ROUTING_PITCH) * ROUTING_PITCH, y: point.y };
@@ -385,7 +434,7 @@ const outwardLead = (point: XY, side: PortSide, margin: number, obstacle?: Rect)
 };
 const crossingPoint = (a: OrthogonalSegment, b: OrthogonalSegment): XY => a.a.x === a.b.x ? { x: a.a.x, y: b.a.y } : { x: b.a.x, y: a.a.y };
 const routingRelation = (candidate: CableSegment, occupied: CableSegment, spacing: number): SegmentRelation => {
-  const relation = segmentRelation(candidate, occupied, spacing);
+  const relation = cableRelation(candidate, occupied, spacing);
   if (relation !== 'touch' || (candidate.a.x === candidate.b.x) === (occupied.a.x === occupied.b.x)) return relation;
   const point = crossingPoint(candidate, occupied);
   return !samePoint(point, occupied.a) && !samePoint(point, occupied.b) ? 'crossing' : relation;
@@ -408,6 +457,9 @@ const relationBlocked = (relation: SegmentRelation, candidate: CableSegment, occ
     const candidateVertical = candidate.a.x === candidate.b.x, occupiedVertical = occupied.a.x === occupied.b.x;
     const sameTrack = candidateVertical === occupiedVertical && (candidateVertical ? candidate.a.x === occupied.a.x : candidate.a.y === occupied.a.y);
     if (sameTrack) return false; // permits fan-out immediately after a shared escape, never parallel lane crowding
+    const sharedStem = samePoint(candidate.edge.source, occupied.edge.source) && pointOnSegment(occupied, candidate.edge.source)
+      || samePoint(candidate.edge.target, occupied.edge.target) && pointOnSegment(occupied, candidate.edge.target);
+    if (candidateVertical !== occupiedVertical && sharedStem) return false;
   }
   if (sharedAttachment(candidate, occupied, margin)) return false;
   return true;
@@ -419,60 +471,133 @@ const coordinates = (minimum: number, maximum: number, extras: number[]) => {
   return [...values].sort((a, b) => a - b);
 };
 
+/** Sparse rectilinear graph: only terminals, obstacle boundaries and cable-clearance tracks. */
+const sparseCoordinates = (minimum: number, maximum: number, terminals: number[], constraints: number[], spacing: number) => {
+  const values = new Set(terminals);
+  const clearance = Math.max(ROUTING_PITCH, Math.ceil(spacing / ROUTING_PITCH) * ROUTING_PITCH);
+  for (const value of [minimum, maximum, ...terminals, ...constraints]) {
+    const below = Math.floor(value / ROUTING_PITCH) * ROUTING_PITCH, above = Math.ceil(value / ROUTING_PITCH) * ROUTING_PITCH;
+    for (const coordinate of [below - clearance, below, above, above + clearance]) {
+      if (coordinate >= minimum && coordinate <= maximum) values.add(coordinate);
+    }
+  }
+  return [...values].sort((a, b) => a - b);
+};
+
+/** Cheap Manhattan-optimal L/Z candidates; final rendered geometry is validated by routeOneEdge. */
+const quickPath = (start: XY, target: XY, edge: EdgeRouteInput, context: RouteContext, occupancy: TrackOccupancy): XY[] | undefined => {
+  if (edge.waypoints?.length || occupancy.segments.some(occupied => occupied.edge.id !== edge.id
+    && (samePoint(edge.source, occupied.edge.source) || samePoint(edge.target, occupied.edge.target)))) return;
+  const midX = snapValue((start.x + target.x) / 2, ROUTING_PITCH), midY = snapValue((start.y + target.y) / 2, ROUTING_PITCH);
+  const candidates = [
+    [start, { x: target.x, y: start.y }, target],
+    [start, { x: start.x, y: target.y }, target],
+    [start, { x: midX, y: start.y }, { x: midX, y: target.y }, target],
+    [start, { x: start.x, y: midY }, { x: target.x, y: midY }, target],
+  ];
+  for (const candidate of candidates) {
+    const points = simplifyOrthogonalPoints(candidate);
+    if (pathLength(points) !== Math.abs(start.x - target.x) + Math.abs(start.y - target.y)) continue;
+    const joined = simplifyOrthogonalPoints([validPoint(edge.source), ...points, validPoint(edge.target)]);
+    if (joined.length < 2 || !followsFace(joined[0], joined[1], edge.sourceSide ?? 'output')
+      || !followsFace(joined.at(-1)!, joined.at(-2)!, edge.targetSide ?? 'input')) continue;
+    if (cableSegments(points, edge).every(segment => !context.obstacleIndex.hits(segment)
+      && !occupancy.nearby(segment, context.channelSpacing).some(occupied => occupied.edge.id !== edge.id
+        && relationBlocked(cableRelation(segment, occupied, cableLaneSpacing(edge, occupied.edge, context.spacing)), segment, occupied, context.margin, false)))) return points;
+  }
+};
+
 const findGridPath = (
   start: XY,
   target: XY,
   edge: EdgeRouteInput,
-  scene: RoutingScene,
+  scene: RouteContext,
   occupancy: TrackOccupancy,
   localSegments: CableSegment[],
   spacing: number,
   margin: number,
   allowCrossings: boolean,
+  cache: Map<string, { obstacle: boolean; occupied: CableSegment[] }>,
+  stats?: RoutingStats,
+  denseOnly = false,
 ): XY[] | undefined => {
   if (samePoint(start, target)) return [start];
-  const occupiedCoordinateCount = occupancy.xCoordinates.length + occupancy.yCoordinates.length;
-  const obstacleCoordinateCount = scene.obstacleXCoordinates.length + scene.obstacleYCoordinates.length;
-  const allX = [start.x, target.x, ...scene.obstacleXCoordinates, ...occupancy.xCoordinates];
-  const allY = [start.y, target.y, ...scene.obstacleYCoordinates, ...occupancy.yCoordinates];
-  const basePadding = Math.max(PORT_MARGIN * 2, ROUTING_PITCH * (8 + Math.ceil(Math.sqrt(occupiedCoordinateCount + obstacleCoordinateCount))));
-
-  // A single generous search envelope is enough for the preferred no-crossing
-  // pass. Only the crossing fallback explores wider envelopes; exhausting all
-  // three twice was the main cost of congested and impossible routes.
-  const expansions = allowCrossings ? 3 : 1;
-  for (let expansion = 1; expansion <= expansions; expansion++) {
-    const padding = basePadding * expansion;
+  const started = stats ? performance.now() : 0;
+  const bendPenalty = edge.category ? GRID : 0;
+  if (stats) stats.searches++;
+  const done = (result: XY[] | undefined) => {
+    if (stats) stats[allowCrossings ? 'crossingMs' : 'noCrossMs'] += performance.now() - started;
+    return result;
+  };
+  const near = (a: XY, b: XY, radius: number) => Math.max(a.x, b.x) >= Math.min(start.x, target.x) - radius
+    && Math.min(a.x, b.x) <= Math.max(start.x, target.x) + radius
+    && Math.max(a.y, b.y) >= Math.min(start.y, target.y) - radius
+    && Math.min(a.y, b.y) <= Math.max(start.y, target.y) + radius;
+  const insideObstacle = (point: XY) => scene.obstacleIndex.nearby({ a: point, b: point }).some(rect => pointInsideRect(point, rect));
+  if (insideObstacle(start) || insideObstacle(target)) return done(undefined);
+  const endpointBlocked = (point: XY) => occupancy.nearby({ a: point, b: point }, scene.channelSpacing).some(occupied =>
+    (pointOnSegment(occupied, point) || (edge.category || occupied.edge.category)
+      && cableRelation({ a: point, b: point, edge, index: -1 }, occupied, cableLaneSpacing(edge, occupied.edge, spacing)) === 'too-close')
+    && !samePoint(edge.source, occupied.edge.source) && !samePoint(edge.target, occupied.edge.target));
+  // A waypoint or lead occupying another cable cannot be reached with the
+  // required post-crossing clearance, regardless of the search envelope.
+  if (endpointBlocked(start) || endpointBlocked(target)) return done(undefined);
+  const sharedSource = occupancy.segments.some(segment => segment.edge.id !== edge.id && samePoint(segment.edge.source, edge.source));
+  const sharedTarget = occupancy.segments.some(segment => segment.edge.id !== edge.id && samePoint(segment.edge.target, edge.target));
+  const sourceFace = edge.sourceSide ?? 'output', targetFace = edge.targetSide ?? 'input';
+  const startsAtSource = samePoint(start, edge.source) || localSegments.some(segment => samePoint(segment.a, edge.source) && samePoint(segment.b, start));
+  const endsAtTarget = samePoint(target, edge.target) || localSegments.some(segment => samePoint(segment.b, edge.target) && samePoint(segment.a, target));
+  // Start local; widen to the old neighbourhood, then the whole scene so long
+  // detours are not rejected by an arbitrary locality ceiling. Collision checks
+  // always use the complete scene, even in the smallest envelope.
+  const seenEnvelopes = new Set<string>();
+  for (const [envelope, radius] of [PORT_MARGIN * 2, 2000, Infinity].entries()) {
+    const obstacles = scene.obstacleRects.filter(rect => near({ x: rect.x, y: rect.y }, { x: rect.x + rect.w, y: rect.y + rect.h }, radius));
+    const occupied = [...occupancy.segments, ...localSegments].filter(segment => near(segment.a, segment.b, radius));
+    const allX = [start.x, target.x, ...obstacles.flatMap(rect => [rect.x, rect.x + rect.w]), ...occupied.flatMap(segment => [segment.a.x, segment.b.x])];
+    const allY = [start.y, target.y, ...obstacles.flatMap(rect => [rect.y, rect.y + rect.h]), ...occupied.flatMap(segment => [segment.a.y, segment.b.y])];
+    const padding = Math.max(PORT_MARGIN * 2, ROUTING_PITCH * (8 + Math.ceil(Math.sqrt(obstacles.length * 4 + occupied.length * 4)))) * (envelope ? 3 : 1);
     const minX = Math.min(...allX) - padding, maxX = Math.max(...allX) + padding;
     const minY = Math.min(...allY) - padding, maxY = Math.max(...allY) + padding;
-    const xs = coordinates(minX, maxX, [start.x, target.x]), ys = coordinates(minY, maxY, [start.y, target.y]);
+    const key = `${minX},${maxX},${minY},${maxY}:${obstacles.length}:${occupied.length}`;
+    if (seenEnvelopes.has(key)) continue;
+    seenEnvelopes.add(key);
+    const cells = Math.ceil((maxX - minX) / ROUTING_PITCH + 3) * Math.ceil((maxY - minY) / ROUTING_PITCH + 3);
+    // ponytail: bounded dense fallback; refine sparse tracks if exotic geometry
+    // needs a finer search in an envelope larger than 65536 cells.
+    if (denseOnly && cells > 65_536) continue;
+    const sparse = !denseOnly && cells > 16_384;
+    if (stats) { stats.envelopes++; if (sparse) stats.sparseSearches++; }
+    const envelopeStart = stats ? performance.now() : 0;
+    const finishEnvelope = () => { if (stats) stats.envelopeMs[envelope] += performance.now() - envelopeStart; };
+    const xs = sparse ? sparseCoordinates(minX, maxX, [start.x, target.x], allX, scene.channelSpacing) : coordinates(minX, maxX, [start.x, target.x]);
+    const ys = sparse ? sparseCoordinates(minY, maxY, [start.y, target.y], allY, scene.channelSpacing) : coordinates(minY, maxY, [start.y, target.y]);
     const xIndex = new Map(xs.map((value, i) => [value, i])), yIndex = new Map(ys.map((value, i) => [value, i]));
     const startX = xIndex.get(start.x)!, startY = yIndex.get(start.y)!;
     const targetX = xIndex.get(target.x)!, targetY = yIndex.get(target.y)!;
-    const insideObstacle = (point: XY) => scene.obstacleIndex.nearby({ a: point, b: point }).some(rect => pointInsideRect(point, rect));
-    if (insideObstacle(start) || insideObstacle(target)) return undefined;
-    const endpointBlocked = (point: XY) => occupancy.nearby({ a: point, b: point }, spacing).some(occupied => pointOnSegment(occupied, point)
-      && !samePoint(edge.source, occupied.edge.source) && !samePoint(edge.target, occupied.edge.target));
-    // A waypoint or lead sitting on another cable can never be reached with the
-    // required post-crossing clearance, so avoid searching the whole grid.
-    if (endpointBlocked(start) || endpointBlocked(target)) return undefined;
-
     // On equal f-cost, prefer the state furthest along the route. Using smaller g here
     // floods the entire Manhattan rectangle before reaching the target.
     const heap = new MinHeap((a, b) => (allowCrossings ? a.crossings - b.crossings : 0) || a.estimate - b.estimate || a.bends - b.bends || b.length - a.length || a.y - b.y || a.x - b.x || a.direction.localeCompare(b.direction));
-    const initial: SearchState = { x: startX, y: startY, direction: 'N', length: 0, bends: 0, crossings: 0, estimate: Math.abs(start.x - target.x) + Math.abs(start.y - target.y), crossingClearance: 0 };
+    const initial: SearchState = { x: startX, y: startY, direction: 'N', length: 0, bends: 0, crossings: 0, estimate: Math.abs(start.x - target.x) + Math.abs(start.y - target.y), crossingClearance: 0, turnClearance: 0 };
     heap.push(initial);
-    const stateKey = (x: number, y: number, direction: Direction, crossingClearance: number) => `${x},${y},${direction},${crossingClearance}`;
-    const best = new Map<string, { length: number; bends: number; crossings: number }>([[stateKey(startX, startY, 'N', 0), { length: 0, bends: 0, crossings: 0 }]]);
+    const stateKey = (x: number, y: number, direction: Direction, crossingClearance: number, turnClearance: number) => {
+      const position = (y * xs.length + x) * 3 + (direction === 'N' ? 0 : direction === 'H' ? 1 : 2);
+      // Non-grid terminal coordinates can leave different partial clearances.
+      return crossingClearance || turnClearance ? `${position}:${crossingClearance}:${turnClearance}` : position;
+    };
+    const best = new Map<number | string, { length: number; bends: number; crossings: number }>([[stateKey(startX, startY, 'N', 0, 0), { length: 0, bends: 0, crossings: 0 }]]);
 
     while (heap.size) {
       const current = heap.pop(), currentPoint = { x: xs[current.x], y: ys[current.y] };
-      const known = best.get(stateKey(current.x, current.y, current.direction, current.crossingClearance));
+      const known = best.get(stateKey(current.x, current.y, current.direction, current.crossingClearance, current.turnClearance));
       if (!known || known.length !== current.length || known.bends !== current.bends || known.crossings !== current.crossings) continue;
-      if (current.x === targetX && current.y === targetY && current.crossingClearance === 0) {
+      if (stats) stats.expandedStates++;
+      if (current.x === targetX && current.y === targetY && current.crossingClearance === 0
+        && !(endsAtTarget && !samePoint(target, edge.target) && current.direction !== axis(targetFace) && current.turnClearance > 0)) {
         const path: XY[] = [];
         for (let item: SearchState | undefined = current; item; item = item.previous) path.push({ x: xs[item.x], y: ys[item.y] });
-        return simplifyOrthogonalPoints(path.reverse());
+        finishEnvelope();
+        return done(simplifyOrthogonalPoints(path.reverse()));
       }
       const neighbours: [number, number, Direction][] = [[current.x + 1, current.y, 'H'], [current.x, current.y + 1, 'V'], [current.x - 1, current.y, 'H'], [current.x, current.y - 1, 'V']];
       for (const [nextX, nextY, direction] of neighbours) {
@@ -480,39 +605,64 @@ const findGridPath = (
         // A crossing must remain a straight run until it has cleared the other
         // cable. Without this constraint A* can turn on the intersection and
         // create a visually merged T-junction.
-        if (current.crossingClearance > 0 && direction !== current.direction) continue;
+        if ((current.crossingClearance > 0 || current.turnClearance > 0) && direction !== current.direction) continue;
         const nextPoint = { x: xs[nextX], y: ys[nextY] }, rawSegment = { a: currentPoint, b: nextPoint };
-        if (scene.obstacleIndex.hits(rawSegment)) continue;
+        // Never reverse onto an escape: simplification could erase the lead and
+        // leave/approach a unique connector on the wrong face.
+        if (!sharedSource && startsAtSource && current.previous == null
+          && (samePoint(start, edge.source) && direction !== axis(sourceFace)
+            || direction === axis(sourceFace) && !followsFace(currentPoint, nextPoint, sourceFace))) continue;
+        if (!sharedTarget && endsAtTarget && nextX === targetX && nextY === targetY
+          && (samePoint(target, edge.target) && direction !== axis(targetFace)
+            || direction === axis(targetFace) && !followsFace(nextPoint, currentPoint, targetFace))) continue;
+        const stepKey = cache.size < 20_000
+          ? `${Math.min(currentPoint.x, nextPoint.x)},${Math.min(currentPoint.y, nextPoint.y)},${Math.max(currentPoint.x, nextPoint.x)},${Math.max(currentPoint.y, nextPoint.y)}` : undefined;
+        let collisions = stepKey ? cache.get(stepKey) : undefined;
+        if (!collisions) {
+          if (stats) stats.obstacleQueries++;
+          const obstacle = scene.obstacleIndex.hits(rawSegment);
+          if (stats && !obstacle) stats.occupancyQueries++;
+          collisions = { obstacle, occupied: obstacle ? [] : occupancy.nearby(rawSegment, scene.channelSpacing) };
+          if (stepKey) cache.set(stepKey, collisions);
+        }
+        if (collisions.obstacle) continue;
         const candidate: CableSegment = { ...rawSegment, edge, index: -1 };
-        let blocked = false, addedCrossings = 0, crossingAtEnd = false;
+        const step = Math.abs(nextPoint.x - currentPoint.x) + Math.abs(nextPoint.y - currentPoint.y);
+        let blocked = false, addedCrossings = 0, crossingClearance = Math.max(0, current.crossingClearance - step);
         const checkBlocker = (occupied: CableSegment) => {
-          const relation = routingRelation(candidate, occupied, spacing);
+          const pairSpacing = cableLaneSpacing(edge, occupied.edge, spacing);
+          const relation = routingRelation(candidate, occupied, pairSpacing);
           const point = relation === 'crossing' ? crossingPoint(candidate, occupied) : undefined;
           const leavingCrossing = current.crossingClearance > 0 && point && samePoint(point, candidate.a) && direction === current.direction;
           if (!leavingCrossing && relationBlocked(relation, candidate, occupied, margin, allowCrossings)) blocked = true;
           else if (relation === 'crossing' && !leavingCrossing) {
             addedCrossings++;
-            if (point && samePoint(point, candidate.b)) crossingAtEnd = true;
+            // Sparse arcs can cross a cable between vertices, not just at b.
+            if (point) crossingClearance = Math.max(crossingClearance, pairSpacing - Math.abs(nextPoint.x - point.x) - Math.abs(nextPoint.y - point.y));
           }
         };
-        for (const occupied of occupancy.nearby(candidate, spacing)) {
+        for (const occupied of collisions.occupied) {
           if (occupied.edge.id !== edge.id) checkBlocker(occupied);
           if (blocked) break;
         }
         if (!blocked) for (const occupied of localSegments) { checkBlocker(occupied); if (blocked) break; }
         if (blocked) continue;
-        const step = Math.abs(nextPoint.x - currentPoint.x) + Math.abs(nextPoint.y - currentPoint.y);
-        const nextLength = current.length + step, nextBends = current.bends + Number(current.direction !== 'N' && current.direction !== direction);
+        const turning = current.direction !== 'N' && current.direction !== direction;
+        const turnClearance = Math.max(0, (turning ? spacing : current.turnClearance) - step);
+        const nextLength = current.length + step, nextBends = current.bends + Number(turning);
         const nextCrossings = current.crossings + addedCrossings;
-        const crossingClearance = crossingAtEnd ? Math.max(spacing, current.crossingClearance - step) : Math.max(0, current.crossingClearance - step);
-        const key = stateKey(nextX, nextY, direction, crossingClearance), previousBest = best.get(key);
-        if (previousBest && (previousBest.crossings < nextCrossings || previousBest.crossings === nextCrossings && (previousBest.length < nextLength || previousBest.length === nextLength && previousBest.bends <= nextBends))) continue;
+        const key = stateKey(nextX, nextY, direction, crossingClearance, turnClearance), previousBest = best.get(key);
+        const nextCost = nextLength + bendPenalty * nextBends;
+        const previousCost = previousBest ? previousBest.length + bendPenalty * previousBest.bends : Infinity;
+        if (previousBest && (previousBest.crossings < nextCrossings || previousBest.crossings === nextCrossings && (previousCost < nextCost || previousCost === nextCost && previousBest.bends <= nextBends))) continue;
         best.set(key, { length: nextLength, bends: nextBends, crossings: nextCrossings });
-        heap.push({ x: nextX, y: nextY, direction, length: nextLength, bends: nextBends, crossings: nextCrossings, estimate: nextLength + Math.abs(nextPoint.x - target.x) + Math.abs(nextPoint.y - target.y), crossingClearance, previous: current });
+        heap.push({ x: nextX, y: nextY, direction, length: nextLength, bends: nextBends, crossings: nextCrossings, estimate: nextCost + Math.abs(nextPoint.x - target.x) + Math.abs(nextPoint.y - target.y), crossingClearance, turnClearance, previous: current });
+        if (stats) stats.peakQueue = Math.max(stats.peakQueue, heap.size);
       }
     }
+    finishEnvelope();
   }
-  return undefined;
+  return done(undefined);
 };
 
 export type RoutingScene = {
@@ -520,8 +670,6 @@ export type RoutingScene = {
   clearance: number;
   obstacles: { nodeId: string; rect: Rect }[];
   obstacleRects: Rect[];
-  obstacleXCoordinates: number[];
-  obstacleYCoordinates: number[];
   obstacleByNodeId: Map<string, Rect>;
   obstacleNodeByRect: Map<Rect, string>;
   obstacleIndex: RectIndex;
@@ -536,16 +684,75 @@ export const createRoutingScene = (nodes: Node[], obstacleClearance = HALF_GRID)
     clearance,
     obstacles,
     obstacleRects,
-    obstacleXCoordinates: obstacleRects.flatMap(rect => [rect.x, rect.x + rect.w]),
-    obstacleYCoordinates: obstacleRects.flatMap(rect => [rect.y, rect.y + rect.h]),
     obstacleByNodeId: new Map(obstacles.map(obstacle => [obstacle.nodeId, obstacle.rect])),
     obstacleNodeByRect: new Map(obstacles.map(obstacle => [obstacle.rect, obstacle.nodeId])),
     obstacleIndex: new RectIndex(obstacleRects),
   };
 };
 
-type RouteContext = RoutingScene & { spacing: number; margin: number };
-const routeOneEdge = (edge: EdgeRouteInput, occupancy: TrackOccupancy, context: RouteContext): RoutedEdge => {
+type RouteContext = RoutingScene & { spacing: number; channelSpacing: number; margin: number; stats?: RoutingStats };
+const pathIsClear = (points: XY[], edge: EdgeRouteInput, occupancy: TrackOccupancy, context: RouteContext, allowCrossings: boolean) => {
+  const segments = cableSegments(points, edge), last = segments.at(-1);
+  if (!segments.length || !isOrthogonalPath(points)) return false;
+  const hitsComponent = segments.some(segment => context.obstacleIndex.nearby(segment).some(rect => {
+    const nodeId = context.obstacleNodeByRect.get(rect);
+    const escape = nodeId === edge.sourceNodeId && segment.index === 0 || nodeId === edge.targetNodeId && segment === last;
+    return !escape && segmentHitsRect(segment, rect);
+  }));
+  const hitsCable = segments.some(segment => occupancy.nearby(segment, context.channelSpacing).some(occupied => occupied.edge.id !== edge.id
+    && relationBlocked(cableRelation(segment, occupied, cableLaneSpacing(edge, occupied.edge, context.spacing)), segment, occupied, context.margin, allowCrossings)));
+  // ponytail: quadratic over bends; index this if waypoint-heavy routes dominate.
+  const hitsSelf = !samePoint(edge.source, edge.target) && segments.some((segment, i) => segments.slice(i + 2)
+    .some(other => cableRelation(segment, other, context.spacing) !== 'none'));
+  return !hitsComponent && !hitsCable && !hitsSelf;
+};
+
+/** Plan a whole corridor together, never accepting a partially clear bundle. */
+const bundlePaths = (members: EdgeRouteInput[], occupancy: TrackOccupancy, context: RouteContext): Map<string, XY[]> => {
+  const edges = [...members].sort((a, b) => a.source.y - b.source.y || a.target.y - b.target.y || a.id.localeCompare(b.id));
+  const first = edges[0];
+  const start = outwardLead(first.source, first.sourceSide ?? 'output', context.margin, context.obstacleByNodeId.get(first.sourceNodeId));
+  const target = outwardLead(first.target, first.targetSide ?? 'input', context.margin, context.obstacleByNodeId.get(first.targetNodeId));
+  let span = 0;
+  const offsets = edges.map((edge, i) => span += i ? Math.max(ROUTING_PITCH, cableLaneSpacing(edges[i - 1], edge, context.spacing)) : 0);
+  const candidates: XY[][][] = [];
+  if (target.x - start.x >= span) {
+    const left = start.x + Math.floor((target.x - start.x - span) / (2 * ROUTING_PITCH)) * ROUTING_PITCH;
+    candidates.push(edges.map((edge, i) => {
+      const x = left + (edge.target.y >= edge.source.y ? span - offsets[i] : offsets[i]);
+      return simplifyOrthogonalPoints([edge.source, { x, y: edge.source.y }, { x, y: edge.target.y }, edge.target]);
+    }));
+  }
+  const minX = Math.min(start.x, target.x), maxX = Math.max(start.x, target.x);
+  const ys = edges.flatMap(edge => [edge.source.y, edge.target.y]), minY = Math.min(...ys), maxY = Math.max(...ys);
+  const blockers = context.obstacleRects.filter(rect => rect.x < maxX && rect.x + rect.w > minX && rect.y < maxY && rect.y + rect.h > minY);
+  const nearby = occupancy.segments.filter(segment => Math.min(segment.a.x, segment.b.x) < maxX && Math.max(segment.a.x, segment.b.x) > minX
+    && Math.min(segment.a.y, segment.b.y) <= maxY + span + context.margin * 2 && Math.max(segment.a.y, segment.b.y) >= minY - span - context.margin * 2);
+  const top = Math.floor((Math.min(minY, ...blockers.map(rect => rect.y), ...nearby.flatMap(segment => [segment.a.y, segment.b.y])) - context.channelSpacing) / ROUTING_PITCH) * ROUTING_PITCH;
+  const bottom = Math.ceil((Math.max(maxY, ...blockers.map(rect => rect.y + rect.h), ...nearby.flatMap(segment => [segment.a.y, segment.b.y])) + context.channelSpacing) / ROUTING_PITCH) * ROUTING_PITCH;
+  const rails = [true, false].map(above => edges.map((edge, i) => {
+    const fan = above ? offsets[i] : span - offsets[i];
+    const rail = start.x < target.x ? offsets[i] : span - offsets[i];
+    const y = above ? top - span + rail : bottom + rail;
+    return simplifyOrthogonalPoints([edge.source, { x: start.x + fan, y: edge.source.y }, { x: start.x + fan, y },
+      { x: target.x - fan, y }, { x: target.x - fan, y: edge.target.y }, edge.target]);
+  })).sort((a, b) => a.reduce((sum, points) => sum + pathLength(points), 0) - b.reduce((sum, points) => sum + pathLength(points), 0));
+  // ponytail: three shared skeletons; use joint bundle A* for winding corridors.
+  for (const paths of [...candidates, ...rails]) {
+    const reserved = new TrackOccupancy();
+    reserved.addAll(occupancy.segments);
+    if (paths.every((points, i) => {
+      const edge = edges[i];
+      if (points.length < 2 || !followsFace(edge.source, points[1], edge.sourceSide ?? 'output') || !followsFace(edge.target, points.at(-2)!, edge.targetSide ?? 'input')
+        || !pathIsClear(points, edge, reserved, context, false)) return false;
+      reserved.addAll(cableSegments(points, edge));
+      return true;
+    })) return new Map(edges.map((edge, i) => [edge.id, paths[i]]));
+  }
+  return new Map();
+};
+
+const routeOneEdge = (edge: EdgeRouteInput, occupancy: TrackOccupancy, context: RouteContext, preferred?: XY[]): RoutedEdge => {
   const source = validPoint(edge.source), target = validPoint(edge.target);
   const sourceObstacle = context.obstacleByNodeId.get(edge.sourceNodeId);
   const targetObstacle = context.obstacleByNodeId.get(edge.targetNodeId);
@@ -556,9 +763,11 @@ const routeOneEdge = (edge: EdgeRouteInput, occupancy: TrackOccupancy, context: 
   };
   const sourceLeads = uniqueLeads(source, edge.sourceSide ?? 'output', sourceObstacle);
   const targetLeads = uniqueLeads(target, edge.targetSide ?? 'input', targetObstacle);
+  const sharedSource = occupancy.segments.some(segment => segment.edge.id !== edge.id && samePoint(segment.edge.source, source));
+  const sharedTarget = occupancy.segments.some(segment => segment.edge.id !== edge.id && samePoint(segment.edge.target, target));
 
-  // Prefer the full visual lead, but shorten it to the first safe routing lane
-  // when a nearby component or cable blocks that straight escape.
+  // Keep the preferred visual leads unless another escape removes a real crossing.
+  let crossedCandidate: RoutedEdge | undefined, bestCrossings = Infinity;
   for (const sourceLead of sourceLeads) for (const targetLead of targetLeads) {
     const sourceEscape: CableSegment = { a: source, b: sourceLead, edge, index: 0 };
     const targetEscape: CableSegment = { a: targetLead, b: target, edge, index: -1 };
@@ -569,39 +778,68 @@ const routeOneEdge = (edge: EdgeRouteInput, occupancy: TrackOccupancy, context: 
     const escapes = labelledEscapes.map(item => item.segment);
     const escapeHitsComponent = labelledEscapes.some(({ segment, ownNodeId }) => context.obstacleIndex.nearby(segment)
       .some(rect => context.obstacleNodeByRect.get(rect) !== ownNodeId && segmentHitsRect(segment, rect)));
-    const escapeHitsCable = escapes.some(segment => occupancy.nearby(segment, context.spacing).some(occupied => occupied.edge.id !== edge.id && relationBlocked(segmentRelation(segment, occupied, context.spacing), segment, occupied, context.margin, true)));
+    const escapeHitsCable = escapes.some(segment => occupancy.nearby(segment, context.channelSpacing).some(occupied => occupied.edge.id !== edge.id && relationBlocked(cableRelation(segment, occupied, cableLaneSpacing(edge, occupied.edge, context.spacing)), segment, occupied, context.margin, true)));
     if (escapeHitsComponent || escapeHitsCable) continue;
 
     const anchors = [sourceLead, ...(edge.waypoints ?? []).map(validPoint), targetLead];
-    const middle: XY[] = [sourceLead];
-    const localSegments = [...escapes];
-    let failed = false;
-    for (let i = 1; i < anchors.length; i++) {
-      let leg = findGridPath(anchors[i - 1], anchors[i], edge, context, occupancy, localSegments, context.spacing, context.margin, false);
-      if (!leg) leg = findGridPath(anchors[i - 1], anchors[i], edge, context, occupancy, localSegments, context.spacing, context.margin, true);
-      if (!leg) { failed = true; break; }
-      middle.push(...leg.slice(1));
-      localSegments.push(...cableSegments(leg, edge));
+    const sourceFace = edge.sourceSide ?? 'output', targetFace = edge.targetSide ?? 'input';
+    const straight = sourceLead.y === targetLead.y && (
+      (['east', 'output'].includes(sourceFace) && ['west', 'input'].includes(targetFace) && sourceLead.x <= targetLead.x)
+      || (['west', 'input'].includes(sourceFace) && ['east', 'output'].includes(targetFace) && sourceLead.x >= targetLead.x))
+      || sourceLead.x === targetLead.x && (
+        sourceFace === 'south' && targetFace === 'north' && sourceLead.y <= targetLead.y
+        || sourceFace === 'north' && targetFace === 'south' && sourceLead.y >= targetLead.y);
+    const direct = !preferred && !edge.waypoints?.length && straight
+      && !context.obstacleIndex.hits({ a: sourceLead, b: targetLead })
+      && !occupancy.nearby({ a: sourceLead, b: targetLead }, context.channelSpacing).some(occupied => occupied.edge.id !== edge.id
+        && relationBlocked(cableRelation({ a: sourceLead, b: targetLead, edge, index: -1 }, occupied, cableLaneSpacing(edge, occupied.edge, context.spacing)), { a: sourceLead, b: targetLead, edge, index: -1 }, occupied, context.margin, false));
+    const quick = preferred ? [sourceLead, ...preferred.slice(1, -1), targetLead] : direct ? [sourceLead, targetLead] : quickPath(sourceLead, targetLead, edge, context, occupancy);
+    // ponytail: after a crossing route, test only cheap alternatives; use full
+    // A* alternatives if further route-quality improvements warrant the cost.
+    if (crossedCandidate && !quick) continue;
+    for (const useQuick of quick ? [true, false] : [false]) {
+      const middle: XY[] = [sourceLead];
+      const localSegments = [...escapes];
+      let failed = false;
+      if (useQuick) middle.push(...quick!.slice(1));
+      else for (let i = 1; i < anchors.length; i++) {
+        const cache = new Map<string, { obstacle: boolean; occupied: CableSegment[] }>();
+        let leg = findGridPath(anchors[i - 1], anchors[i], edge, context, occupancy, localSegments, context.spacing, context.margin, false, cache, context.stats);
+        if (!leg) leg = findGridPath(anchors[i - 1], anchors[i], edge, context, occupancy, localSegments, context.spacing, context.margin, true, cache, context.stats);
+        if (!leg) {
+          if (context.stats) context.stats.denseFallbacks++;
+          leg = findGridPath(anchors[i - 1], anchors[i], edge, context, occupancy, localSegments, context.spacing, context.margin, false, cache, context.stats, true)
+            ?? findGridPath(anchors[i - 1], anchors[i], edge, context, occupancy, localSegments, context.spacing, context.margin, true, cache, context.stats, true);
+        }
+        if (!leg) { failed = true; break; }
+        middle.push(...leg.slice(1));
+        localSegments.push(...cableSegments(leg, edge));
+      }
+      if (failed) continue;
+      const joined = [source, ...middle, target].filter((point, i, all) => i === 0 || !samePoint(point, all[i - 1]));
+      const points = edge.waypoints?.length ? joined : simplifyOrthogonalPoints(joined);
+      if (!isOrthogonalPath(points)) continue;
+      const finalSegments = cableSegments(points, edge);
+      if (!finalSegments.length || !sharedSource && !followsFace(source, points[1], sourceFace)
+        || !sharedTarget && !followsFace(target, points.at(-2)!, targetFace)) continue;
+      // Bundle guides and A* output share the same final clearance checks.
+      if (!pathIsClear(points, edge, occupancy, context, !useQuick)) continue;
+      const route: RoutedEdge = { id: edge.id, status: 'routed', points, path: pointsToSvgPath(points), crossings: [] };
+      if (useQuick) {
+        if (context.stats) context.stats[direct ? 'directRoutes' : 'quickRoutes']++;
+        return route;
+      }
+      const crossings = new Set<string>();
+      for (const segment of finalSegments) for (const occupied of occupancy.nearby(segment, 0)) {
+        if (occupied.edge.id === edge.id || segmentRelation(segment, occupied, 0) !== 'crossing') continue;
+        const point = crossingPoint(segment, occupied);
+        crossings.add(`${occupied.edge.id}:${point.x},${point.y}`);
+      }
+      if (!crossings.size) return route;
+      if (crossings.size < bestCrossings) { bestCrossings = crossings.size; crossedCandidate = route; }
     }
-    if (failed) continue;
-    const joined = [source, ...middle, target].filter((point, i, all) => i === 0 || !samePoint(point, all[i - 1]));
-    const points = edge.waypoints?.length ? joined : simplifyOrthogonalPoints(joined);
-    if (!isOrthogonalPath(points)) continue;
-    const finalSegments = cableSegments(points, edge);
-    const lastSegment = finalSegments.at(-1);
-    const hitsComponent = finalSegments.some(segment => context.obstacleIndex.nearby(segment).some(rect => {
-      const nodeId = context.obstacleNodeByRect.get(rect);
-      const endpointEscape = nodeId === edge.sourceNodeId && segment.index === 0
-        || nodeId === edge.targetNodeId && segment === lastSegment;
-      return !endpointEscape && segmentHitsRect(segment, rect);
-    }));
-    const hitsCable = finalSegments.some(segment => occupancy.nearby(segment, context.spacing).some(occupied => occupied.edge.id !== edge.id
-      && relationBlocked(segmentRelation(segment, occupied, context.spacing), segment, occupied, context.margin, true)));
-    // Validate the simplified geometry as rendered, not only the individual A*
-    // steps. This catches overlaps and bend contacts introduced at segment joins.
-    if (hitsComponent || hitsCable) continue;
-    return { id: edge.id, status: 'routed', points, path: pointsToSvgPath(points), crossings: [] };
   }
+  if (crossedCandidate) return crossedCandidate;
   return { id: edge.id, status: 'unroutable', points: [], path: '', crossings: [] };
 };
 
@@ -638,9 +876,22 @@ export const routeEdgesInScene = (edges: EdgeRouteInput[], scene: RoutingScene, 
   if (!edges.length) return [];
   const spacing = Math.max(0, finite(options.laneSpacing ?? options.laneGap ?? CABLE_LANE_SPACING));
   const margin = Math.max(0, finite(options.portMargin ?? options.stub ?? PORT_MARGIN));
-  const obstacles = scene.obstacles;
-  const context: RouteContext = { ...scene, spacing, margin };
-  const sorted = [...edges].sort((a, b) => a.id.localeCompare(b.id));
+  const categorized = edges.some(edge => edge.category);
+  const families = new Set([...edges, ...(options.occupiedRoutes ?? []).map(route => route.edge)].flatMap(edge => edge.category ?? []));
+  const channelSpacing = families.size > 1 ? Math.max(spacing, CABLE_CATEGORY_SPACING) : spacing;
+  const context: RouteContext = { ...scene, spacing, channelSpacing, margin, stats: options.stats };
+  const sorted = [...edges].sort((a, b) => (categorized ? Number(!!b.waypoints?.length) - Number(!!a.waypoints?.length)
+    || CABLE_CATEGORIES.indexOf(a.category ?? 'control') - CABLE_CATEGORIES.indexOf(b.category ?? 'control')
+    || a.source.y - b.source.y || a.target.y - b.target.y : 0) || a.id.localeCompare(b.id));
+  const corridors = new Map<string, EdgeRouteInput[]>();
+  for (const edge of sorted) {
+    if (!edge.category || edge.waypoints?.length || !['east', 'output'].includes(edge.sourceSide ?? 'output') || !['west', 'input'].includes(edge.targetSide ?? 'input')) continue;
+    const source = outwardLead(edge.source, edge.sourceSide ?? 'output', margin, scene.obstacleByNodeId.get(edge.sourceNodeId));
+    const target = outwardLead(edge.target, edge.targetSide ?? 'input', margin, scene.obstacleByNodeId.get(edge.targetNodeId));
+    const key = `${source.x}:${target.x}`;
+    (corridors.get(key) ?? corridors.set(key, []).get(key)!).push(edge);
+  }
+  const bundleByEdge = new Map([...corridors.values()].filter(group => group.length > 1).flatMap(group => group.map(edge => [edge.id, group] as const)));
   const byEdge = new Map(sorted.map(edge => [edge.id, edge]));
   // One rip-up pass reverses the original priority, so the first cable cannot keep
   // permanent ownership of a bottleneck. More rotations remain opt-in for callers
@@ -664,7 +915,8 @@ export const routeEdgesInScene = (edges: EdgeRouteInput[], scene: RoutingScene, 
   });
 
   for (let pass = 0; pass < orders.length; pass++) {
-    const order = orders[pass];
+    const passStart = options.stats ? performance.now() : 0;
+    const order = categorized ? [...orders[pass]].sort((a, b) => Number(!!b.waypoints?.length) - Number(!!a.waypoints?.length)) : orders[pass];
     const occupancy = new TrackOccupancy(), routes = new Map<string, RoutedEdge>();
     for (const fixed of options.occupiedRoutes ?? []) {
       if (fixed.points.length > 1 && isOrthogonalPath(fixed.points)) occupancy.addAll(cableSegments(fixed.points, fixed.edge));
@@ -672,23 +924,36 @@ export const routeEdgesInScene = (edges: EdgeRouteInput[], scene: RoutingScene, 
     // Reserve every connector's exit corridor up front so an early cable cannot
     // claim the bend point needed by a cable routed later in the pass.
     occupancy.addAll(terminalReservations);
+    const planned = new Set<EdgeRouteInput[]>(), guides = new Map<string, XY[]>();
     for (const edge of order) {
-      const route = routeOneEdge(edge, occupancy, context);
+      const edgeStart = options.stats ? performance.now() : 0;
+      const group = bundleByEdge.get(edge.id);
+      if (group && !planned.has(group)) {
+        for (const [id, points] of bundlePaths(group, occupancy, context)) guides.set(id, points);
+        planned.add(group);
+      }
+      const route = routeOneEdge(edge, occupancy, context, guides.get(edge.id));
+      if (options.stats) options.stats.edgeMs[edge.id] = (options.stats.edgeMs[edge.id] ?? 0) + performance.now() - edgeStart;
       routes.set(edge.id, route);
       if (route.status === 'routed') occupancy.addAll(cableSegments(route.points, edge));
     }
     addCrossingReports(routes, byEdge);
+    if (options.stats) options.stats.passMs.push(performance.now() - passStart);
     const values = [...routes.values()];
     const score: [number, number, number, number, string] = [
       values.filter(route => route.status === 'unroutable').length,
       values.reduce((sum, route) => sum + route.crossings.length, 0),
-      values.reduce((sum, route) => sum + pathLength(route.points), 0),
+      values.reduce((sum, route) => sum + pathLength(route.points) + (byEdge.get(route.id)?.category ? GRID * bendCount(route.points) : 0), 0),
       values.reduce((sum, route) => sum + bendCount(route.points), 0),
       sorted.map(edge => routes.get(edge.id)?.path ?? '').join('|'),
     ];
     const better = !bestScore || score[0] < bestScore[0] || score[0] === bestScore[0] && (score[1] < bestScore[1]
       || score[1] === bestScore[1] && (score[2] < bestScore[2] || score[2] === bestScore[2] && (score[3] < bestScore[3] || score[3] === bestScore[3] && score[4] < bestScore[4])));
     if (better) { bestScore = score; bestRoutes = routes; }
+    // A third deterministic order is only worth its cost when two orders still
+    // leave failures or crossings; never override an explicit pass budget.
+    if (pass === orders.length - 1 && pass === 1 && options.ripUpIterations == null && sorted.length > 2 && sorted.length <= 4
+      && bestScore && (bestScore[0] > 0 || bestScore[1] > 0)) orders.push([...sorted.slice(1), sorted[0]]);
     // If every cable already attained its absolute Manhattan lower bound, no
     // ordering can improve it and a rip-up pass would only duplicate all work.
     if (pass === 0 && values.every(route => route.status === 'routed' && !route.crossings.length && pathLength(route.points) === unconstrainedLength(byEdge.get(route.id)!, context))) break;
@@ -696,7 +961,7 @@ export const routeEdgesInScene = (edges: EdgeRouteInput[], scene: RoutingScene, 
   return edges.map(edge => bestRoutes!.get(edge.id)!);
 };
 
-/** Deterministic orthogonal grid A* with track occupancy and rip-up/reroute passes. */
+/** Deterministic orthogonal A* with adaptive dense/sparse tracks and rip-up/reroute passes. */
 export const routeEdges = (edges: EdgeRouteInput[], nodes: Node[], options: RouteEdgesOptions = {}): RoutedEdge[] => {
   const scene = createRoutingScene(nodes, options.obstacleClearance);
   return routeEdgesInScene(edges, scene, options);

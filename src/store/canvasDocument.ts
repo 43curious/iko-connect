@@ -1,5 +1,5 @@
 import { createGraphIndex } from '../graph/indexes';
-import { SIGNAL_TYPES, templateSignal } from '../nodes/NodeTypes';
+import { SIGNAL_TYPES, recognizedLayout, templateSignal } from '../nodes/NodeTypes';
 import { hasEthernetPort } from '../types/graph';
 import type { Edge, Node, Viewport, Vlan } from '../types/graph';
 
@@ -13,7 +13,32 @@ const finitePoint = (value: unknown): value is { x: number; y: number } => {
 
 export const normalizeCanvasData = (input: unknown, fallbackViewport: Viewport = { x: 0, y: 0, zoom: 1 }): CanvasData | null => {
   const data = input as Partial<CanvasData> & { spaces?: unknown[]; vlans?: unknown[] };
-  if (!data || !Array.isArray(data.nodes) || !Array.isArray(data.edges)) return null;
+  if (!data || !Array.isArray(data.nodes) || !Array.isArray(data.edges) || data.nodes.length > 500 || data.edges.length > 2000) return null;
+  const nodeIds = new Set<string>(), edgeIds = new Set<string>();
+  for (const node of data.nodes) {
+    if (!node || typeof node.id !== 'string' || !node.id || node.id.length > 128 || nodeIds.has(node.id) || !finitePoint(node.position)
+      || typeof node.label !== 'string' || node.label.length > 200 || typeof node.category !== 'string' || typeof node.headerColor !== 'string'
+      || node.notes != null && typeof node.notes !== 'string' || node.space != null && typeof node.space !== 'string'
+      || node.emoji != null && typeof node.emoji !== 'string' || node.catalogId != null && typeof node.catalogId !== 'string'
+      || node.layout != null && node.layout !== 'ethernet-switch' && node.layout !== 'patchbay'
+      || !Array.isArray(node.ports) || node.ports.length > 256) return null;
+    nodeIds.add(node.id);
+    const portIds = new Set<string>();
+    for (const port of node.ports) {
+      if (!port || typeof port.id !== 'string' || !port.id || port.id.length > 128 || portIds.has(port.id) || typeof port.label !== 'string' || port.label.length > 200
+        || !['input', 'output', 'bidirectional'].includes(port.side)
+        || port.position != null && !['left', 'right', 'top', 'bottom'].includes(port.position)
+        || port.groupId != null && typeof port.groupId !== 'string'
+        || port.aliases != null && (!Array.isArray(port.aliases) || port.aliases.length > 10 || !port.aliases.every((alias: unknown) => typeof alias === 'string' && alias.length <= 200))) return null;
+      portIds.add(port.id);
+    }
+  }
+  for (const edge of data.edges) {
+    if (!edge || typeof edge.id !== 'string' || !edge.id || edge.id.length > 128 || edgeIds.has(edge.id)
+      || edge.label != null && typeof edge.label !== 'string'
+      || edge.waypoints != null && (!Array.isArray(edge.waypoints) || edge.waypoints.length > 256)) return null;
+    edgeIds.add(edge.id);
+  }
   const rawVlans = (Array.isArray(data.vlans) ? data.vlans : []) as unknown[];
   const usedVlanIds = new Set<string>(), usedTags = new Set<number>();
   const vlans = rawVlans.flatMap((value): Vlan[] => {
@@ -24,20 +49,19 @@ export const normalizeCanvasData = (input: unknown, fallbackViewport: Viewport =
     return [{ id, tag, name: item.name.trim(), color: item.color }];
   });
   const vlanIds = new Set(vlans.map(vlan => vlan.id));
-  const nodes = data.nodes.filter((node): node is Node => !!node && typeof node.id === 'string' && finitePoint(node.position) && Array.isArray(node.ports))
-    .map(node => {
-      const ports = node.ports.filter(port => port && typeof port.id === 'string' && typeof port.label === 'string').map(port => ({
-        ...port,
-        signalType: node.layout === 'ethernet-switch' && /^eth(?:ernet)?\b/i.test(port.label)
-          ? 'ethernet' as const
-          : port.signalType in SIGNAL_TYPES ? port.signalType : templateSignal(port.label),
-      }));
-      const assignments = hasEthernetPort({ ports }) ? [...new Set((Array.isArray(node.vlanIds) ? node.vlanIds : []).filter(id => typeof id === 'string' && vlanIds.has(id)))] : [];
-      return { ...node, ports, vlanIds: assignments.length ? assignments : undefined };
-    });
+  const nodes = data.nodes.map(node => {
+    const ports = node.ports.map(port => ({
+      ...port,
+      signalType: node.layout === 'ethernet-switch' && /^eth(?:ernet)?\b/i.test(port.label)
+        ? 'ethernet' as const
+        : Object.hasOwn(SIGNAL_TYPES, port.signalType) ? port.signalType : templateSignal(port.label),
+    }));
+    const assignments = hasEthernetPort({ ports }) ? [...new Set((Array.isArray(node.vlanIds) ? node.vlanIds : []).filter(id => typeof id === 'string' && vlanIds.has(id)))] : [];
+    const layout = recognizedLayout(node.layout, node.category, node.catalogId);
+    return { ...node, ...(layout ? { layout } : {}), ports, vlanIds: assignments.length ? assignments : undefined };
+  });
   const graph = createGraphIndex(nodes);
-  const edges = data.edges.filter((edge): edge is Edge => !!edge && typeof edge.id === 'string'
-    && !!graph.portByNodeId.get(edge.sourceNodeId)?.has(edge.sourcePortId)
+  const edges = data.edges.filter((edge): edge is Edge => !!graph.portByNodeId.get(edge.sourceNodeId)?.has(edge.sourcePortId)
     && !!graph.portByNodeId.get(edge.targetNodeId)?.has(edge.targetPortId))
     .map(edge => ({ ...edge, waypoints: edge.waypoints?.filter(finitePoint) }));
   const rawSpaces = (Array.isArray(data.spaces) ? data.spaces : []) as unknown[];
@@ -46,7 +70,7 @@ export const normalizeCanvasData = (input: unknown, fallbackViewport: Viewport =
     const item = space as Partial<Space> | null;
     return item && typeof item.name === 'string' && item.name.trim() && typeof item.color === 'string' ? [{ name: item.name.trim(), color: item.color }] : [];
   });
-  const viewport = data.viewport && Number.isFinite(data.viewport.x) && Number.isFinite(data.viewport.y) && Number.isFinite(data.viewport.zoom) && data.viewport.zoom > 0
+  const viewport = data.viewport && Number.isFinite(data.viewport.x) && Number.isFinite(data.viewport.y) && Number.isFinite(data.viewport.zoom) && data.viewport.zoom >= 0.2 && data.viewport.zoom <= 3
     ? data.viewport : fallbackViewport;
   return { nodes, edges, viewport, spaces, vlans };
 };

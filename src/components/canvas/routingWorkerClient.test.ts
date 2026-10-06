@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RoutingWorkerClient } from './routingWorkerClient';
 import type { RoutingWorkerRequest, RoutingWorkerResponse } from './routingWorkerProtocol';
 
-const telemetry = { edgeCount: 1, nodeCount: 0, sceneCacheHit: false, sceneKeyMs: 1, sceneBuildMs: 1, routingMs: 2, workerTotalMs: 4 };
+const telemetry = { edgeCount: 1, nodeCount: 0, sceneCacheHit: false, sceneKeyMs: 1, sceneBuildMs: 1, routingMs: 2, workerTotalMs: 4, routeStats: { searches: 0, envelopes: 0, expandedStates: 0, peakQueue: 0, obstacleQueries: 0, occupancyQueries: 0, directRoutes: 0, quickRoutes: 0, sparseSearches: 0, denseFallbacks: 0, noCrossMs: 0, crossingMs: 0, envelopeMs: [0, 0, 0], edgeMs: {}, passMs: [] } };
 const job = {
   edges: [{ id: 'edge', source: { x: 0, y: 0 }, target: { x: 100, y: 0 }, sourceNodeId: 'a', targetNodeId: 'b' }],
   nodes: [],

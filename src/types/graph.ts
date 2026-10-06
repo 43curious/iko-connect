@@ -37,7 +37,7 @@ export interface Node {
   position: XY;
   ports: Port[];
   /** Optional physical layout variant. */
-  layout?: 'ethernet-switch';
+  layout?: 'ethernet-switch' | 'patchbay';
   space?: string;
   /** A networked component may participate in multiple project VLANs. */
   vlanIds?: string[];

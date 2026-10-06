@@ -1,4 +1,5 @@
 import type { Node, XY } from '../../types/graph';
+import { cableLaneSpacing } from '../../graph/cableCategories';
 import {
   CABLE_LANE_SPACING, HALF_GRID, cableObstacleRect, isOrthogonalPath, pointsToSvgPath, segmentRelation,
 } from './geometry';
@@ -97,15 +98,16 @@ export const validateRoutingResult = (
     if (a.edgeId === b.edgeId) {
       const ownEdge = edgeById.get(a.edgeId)!;
       if (samePoint(ownEdge.source, ownEdge.target) || Math.abs(a.index - b.index) <= 1) continue;
-      const relation = segmentRelation(a, b, spacing);
+      const relation = segmentRelation(a, b, spacing, 0);
       if (relation !== 'none') violations.push({ code: 'self-collision', edgeId: a.edgeId, message: `Non-adjacent route segments ${a.index} and ${b.index} intersect` });
       continue;
     }
-    const relation = segmentRelation(a, b, spacing);
     const firstEdge = edgeById.get(a.edgeId)!, secondEdge = edgeById.get(b.edgeId)!;
+    const pairSpacing = cableLaneSpacing(firstEdge, secondEdge, spacing);
+    const relation = segmentRelation(a, b, pairSpacing, firstEdge.category || secondEdge.category ? pairSpacing : 0);
     const edgesShareEndpoint = samePoint(firstEdge.source, secondEdge.source) || samePoint(firstEdge.target, secondEdge.target);
     if ((relation === 'overlap' || relation === 'too-close') && !sharesTerminal(a, b, edgeById)) {
-      violations.push({ code: relation === 'overlap' ? 'cable-overlap' : 'lane-spacing', edgeId: a.edgeId, withEdgeId: b.edgeId, message: 'Parallel cable runs violate lane separation' });
+      violations.push({ code: relation === 'overlap' ? 'cable-overlap' : 'lane-spacing', edgeId: a.edgeId, withEdgeId: b.edgeId, message: 'Cable runs or elbows violate lane separation' });
     }
     const perpendicular = (a.a.x === a.b.x) !== (b.a.x === b.b.x);
     if (!perpendicular) continue;

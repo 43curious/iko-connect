@@ -28,6 +28,14 @@ database.exec(`
   CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);
   CREATE INDEX IF NOT EXISTS sessions_expires_at ON sessions(expires_at);
 
+  CREATE TABLE IF NOT EXISTS auth_attempts (
+    address_hash TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT;
+
+  CREATE INDEX IF NOT EXISTS auth_attempts_expires_at ON auth_attempts(expires_at);
+
   CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -43,6 +51,6 @@ database.exec(`
 `);
 if (databasePath !== ':memory:') database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
 
-database.exec('DELETE FROM sessions WHERE expires_at <= unixepoch() * 1000');
+database.exec('DELETE FROM sessions WHERE expires_at <= unixepoch() * 1000; DELETE FROM auth_attempts WHERE expires_at <= unixepoch() * 1000;');
 
 export default database;

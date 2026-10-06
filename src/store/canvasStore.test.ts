@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Edge, Node, Port, XY } from '../types/graph';
 import { NODE_TYPES } from '../nodes/NodeTypes';
+import { canvasDataFromState, normalizeCanvasData } from './canvasDocument';
 import { GRID, NODE_WIDTH, ethernetLabelDepth, ethernetPortPitch, isEthernetSwitch, nodeHeight, nodeWidth, portDirection, portPosition, routeEdges, switchNameStripeY } from '../components/canvas/geometry';
 import { alignNodesForCables, NODE_GAP, portsAreCompatible, useCanvasStore } from './canvasStore';
 
@@ -15,6 +16,23 @@ const routesOverlap = (a: XY[], b: XY[]) => a.slice(1).some((endA, i) => b.slice
     ? startA.x === startB.x && overlap(startA.y, endA.y, startB.y, endB.y)
     : startA.y === endA.y && startB.y === endB.y && startA.y === startB.y && overlap(startA.x, endA.x, startB.x, endB.x);
 }));
+
+it('inserts mixed patch capabilities and non-Ethernet bidirectional switch sockets as configured', () => {
+  const previous = useCanvasStore.getState();
+  try {
+    useCanvasStore.setState({ nodes: [], edges: [], past: [], future: [], transaction: null });
+    const store = useCanvasStore.getState();
+    store.addCustomNode('Custom patch', [{ label: 'SDI IN', signalType: 'sdi', position: 'left' }], [{ label: 'SDI OUT', signalType: 'sdi', position: 'right' }], { x: 0, y: 0 }, 'Patch Bays', 'patch', [{ label: 'SDI PATCH', signalType: 'sdi', position: 'left' }], undefined, 'patchbay');
+    const patch = useCanvasStore.getState().nodes[0];
+    expect(patch.ports.map(port => [port.side, port.position, port.signalType])).toEqual([
+      ['input', 'left', 'sdi'], ['output', 'right', 'sdi'], ['bidirectional', 'left', 'sdi'],
+    ]);
+    store.addCustomNode('Mixed switch', [], [], { x: 720, y: 0 }, 'Infrastructure', 'mixed', [{ label: 'CTRL', signalType: 'gpio', position: 'top' }], undefined, 'ethernet-switch');
+    expect(useCanvasStore.getState().nodes[1].ports[0]).toMatchObject({ side: 'bidirectional', position: 'top', signalType: 'gpio' });
+    const reloaded = normalizeCanvasData(canvasDataFromState(useCanvasStore.getState()));
+    expect(reloaded?.nodes.map(node => node.ports)).toEqual(useCanvasStore.getState().nodes.map(node => node.ports));
+  } finally { useCanvasStore.setState(previous, true); }
+});
 
 describe('port compatibility', () => {
   it('accepts input/output and bidirectional pairs only', () => {
@@ -33,6 +51,90 @@ describe('port compatibility', () => {
     } finally {
       useCanvasStore.setState(previous, true);
     }
+  });
+});
+
+it('creates patch templates and renamed custom presets as bidirectional left/right sockets', () => {
+  const previous = useCanvasStore.getState();
+  try {
+    useCanvasStore.setState({ nodes: [], edges: [], past: [], future: [], transaction: null });
+    const store = useCanvasStore.getState();
+    store.addNode('audio-patchbay-48', { x: 0, y: 0 });
+    store.addNode('video-patchbay-32', { x: 0, y: 0 });
+    const [audio, video] = useCanvasStore.getState().nodes;
+    expect(audio.layout).toBe('patchbay'); expect(video.layout).toBe('patchbay');
+    expect(audio.ports).toHaveLength(96); expect(video.ports).toHaveLength(64);
+    expect(audio.ports.every(port => port.side === 'bidirectional')).toBe(true);
+    expect(audio.ports[0]).toMatchObject({ label: 'IN 1', position: 'left' });
+    expect(audio.ports[48]).toMatchObject({ label: 'OUT 1', position: 'right' });
+    store.addCustomNode('Room', ['XLR 1-2'], ['ETH 1-2'], { x: 0, y: 0 }, 'Patch Bays');
+    const room = useCanvasStore.getState().nodes.at(-1)!;
+    expect(room.layout).toBe('patchbay'); expect(room.ports.map(port => port.side)).toEqual(Array(4).fill('bidirectional'));
+    expect(room.ports.map(port => port.position)).toEqual(['left', 'left', 'right', 'right']);
+    store.addCustomNode('Renamed', [], [], { x: 0, y: 0 }, 'Other', 'saved', [{ label: 'ETH 1', signalType: 'ethernet', position: 'right' }], undefined, 'patchbay');
+    expect(useCanvasStore.getState().nodes.at(-1)).toMatchObject({ layout: 'patchbay', ports: [{ label: 'ETH 1', side: 'bidirectional', position: 'right' }] });
+  } finally { useCanvasStore.setState(previous, true); }
+});
+
+describe('metadata layout boundaries', () => {
+  const paths = ['updateNode', 'updateCatalogCategory', 'reassignCategory'] as const;
+  it.each(paths)('%s materializes patch faces without rewriting ports or cables, and persists through rename/history', path => {
+    const previous = useCanvasStore.getState();
+    const room: Node = { ...node('room', { x: 0, y: 0 }, 'bidirectional'), catalogId: 'saved', ports: [
+      { ...port('left', 'bidirectional'), signalType: 'ethernet', aliases: ['', 'Raw'], groupId: 'eth', position: 'left' },
+      { ...port('right', 'bidirectional'), signalType: 'ethernet', position: 'right' },
+      { ...port('legacy', 'output'), label: '  RAW  9  ', position: 'bottom' },
+    ] };
+    const target = node('target', { x: 480, y: 0 }, 'input'), cables = [edge('cable', room, target)];
+    const apply = (category: string) => {
+      const store = useCanvasStore.getState();
+      if (path === 'updateNode') store.updateNode(room.id, { category, catalogId: 'renamed' });
+      else if (path === 'updateCatalogCategory') store.updateCatalogCategory('saved', category);
+      else store.reassignCategory(store.nodes[0].category, category);
+    };
+    try {
+      useCanvasStore.setState({ nodes: [room, target], edges: cables, past: [], future: [], transaction: null, geometryRevision: 10 });
+      expect(portDirection(room, room.ports[0])).toBe('south');
+      apply('Patch Bays');
+      const promoted = useCanvasStore.getState();
+      expect(promoted.nodes[0].layout).toBe('patchbay');
+      expect(promoted.nodes[0].ports).toBe(room.ports); expect(promoted.edges).toBe(cables);
+      expect(promoted.geometryRevision).toBe(11); expect(promoted.past).toHaveLength(1);
+      expect(room.ports.slice(0, 2).map(socket => portDirection(promoted.nodes[0], socket))).toEqual(['south', 'south']);
+      apply('Renamed');
+      expect(useCanvasStore.getState().nodes[0].layout).toBe('patchbay');
+      expect(useCanvasStore.getState().geometryRevision).toBe(11);
+      const loaded = normalizeCanvasData(JSON.parse(JSON.stringify(canvasDataFromState(useCanvasStore.getState()))))!;
+      expect(loaded.nodes[0].layout).toBe('patchbay'); expect(loaded.nodes[0].ports).toEqual(room.ports); expect(loaded.edges).toEqual(cables);
+      useCanvasStore.getState().undo(); useCanvasStore.getState().undo();
+      expect(useCanvasStore.getState().nodes[0]).toEqual(room);
+      useCanvasStore.getState().redo(); expect(useCanvasStore.getState().nodes[0].layout).toBe('patchbay');
+    } finally { useCanvasStore.setState(previous, true); }
+  });
+
+  it.each(paths)('%s preserves explicit and inferred old families on rename, but leaves ordinary metadata ordinary', path => {
+    const previous = useCanvasStore.getState();
+    try {
+      for (const old of [
+        { category: 'Patch Bays', catalogId: 'saved', layout: undefined },
+        { category: 'Custom', catalogId: 'audio-patchbay-48', layout: undefined },
+        { category: 'Custom', catalogId: 'ethernet-switch', layout: undefined },
+        { category: 'Custom', catalogId: 'saved', layout: 'patchbay' as const },
+        { category: 'Custom', catalogId: 'saved', layout: 'ethernet-switch' as const },
+        { category: 'Custom', catalogId: 'saved', layout: undefined },
+      ]) {
+        const device = { ...node('device', { x: 0, y: 0 }, 'output'), ...old };
+        useCanvasStore.setState({ nodes: [device], edges: [], past: [], future: [], transaction: null, geometryRevision: 20 });
+        const store = useCanvasStore.getState();
+        if (path === 'updateNode') store.updateNode(device.id, { category: 'Renamed', catalogId: 'new' });
+        else if (path === 'updateCatalogCategory') store.updateCatalogCategory(old.catalogId, 'Renamed');
+        else store.reassignCategory(old.category, 'Renamed');
+        const expected = old.layout ?? (old.category === 'Patch Bays' || old.catalogId === 'audio-patchbay-48' ? 'patchbay' : old.catalogId === 'ethernet-switch' ? 'ethernet-switch' : undefined);
+        expect(useCanvasStore.getState().nodes[0].layout).toBe(expected);
+        expect(useCanvasStore.getState().nodes[0].ports).toBe(device.ports);
+        expect(useCanvasStore.getState().geometryRevision).toBe(20 + Number(expected !== old.layout));
+      }
+    } finally { useCanvasStore.setState(previous, true); }
   });
 });
 
@@ -126,6 +228,29 @@ describe('routing invalidation', () => {
       expect(useCanvasStore.getState().geometryRevision).toBe(31);
       useCanvasStore.getState().undo();
       expect(useCanvasStore.getState().geometryRevision).toBe(32);
+    } finally {
+      useCanvasStore.setState(previous, true);
+    }
+  });
+});
+
+describe('manual cable duplication', () => {
+  it('moves waypoints with copied and imported nodes', () => {
+    const previous = useCanvasStore.getState();
+    const source = node('source', { x: 0, y: 0 }, 'output');
+    const target = node('target', { x: 480, y: 0 }, 'input');
+    const cable = { ...edge('manual', source, target), waypoints: [{ x: 300, y: 240 }] };
+    try {
+      useCanvasStore.setState({ nodes: [source, target], edges: [cable], spaces: [], vlans: [], past: [], future: [] });
+      useCanvasStore.getState().pasteNodes([source, target], [cable], { x: 48, y: 48 });
+      const pasted = useCanvasStore.getState();
+      const pastedSource = pasted.nodes.find(item => item.id === pasted.edges[1].sourceNodeId)!;
+      expect(pasted.edges[1].waypoints).toEqual([{ x: 300 + pastedSource.position.x, y: 240 + pastedSource.position.y }]);
+
+      useCanvasStore.getState().importCanvas({ nodes: [source, target], edges: [cable], spaces: [], vlans: [], viewport: { x: 0, y: 0, zoom: 1 } });
+      const imported = useCanvasStore.getState(), importedEdge = imported.edges.at(-1)!;
+      const importedSource = imported.nodes.find(item => item.id === importedEdge.sourceNodeId)!;
+      expect(importedEdge.waypoints).toEqual([{ x: 300 + importedSource.position.x, y: 240 + importedSource.position.y }]);
     } finally {
       useCanvasStore.setState(previous, true);
     }
@@ -242,7 +367,7 @@ describe('cable-first auto alignment', () => {
     expect(template?.defaultOutputs).toEqual([]);
   });
 
-  it('creates ethernet switches with top ports and a bottom name stripe by default', () => {
+  it('creates ethernet switches with bottom ports and a top name stripe by default', () => {
     const previous = useCanvasStore.getState();
     try {
       useCanvasStore.setState({ nodes: [], edges: [] });
@@ -251,33 +376,33 @@ describe('cable-first auto alignment', () => {
 
       expect(switchNode.layout).toBe('ethernet-switch');
       expect(switchNode.ports).toHaveLength(24);
-      expect(switchNode.ports.every(item => item.side === 'bidirectional' && item.position === 'top' && item.signalType === 'ethernet')).toBe(true);
-      expect(switchNode.ports.every(item => portDirection(switchNode, item) === 'north')).toBe(true);
-      expect(switchNameStripeY(switchNode)).toBe(nodeHeight(switchNode) - 40);
+      expect(switchNode.ports.every(item => item.side === 'bidirectional' && item.position === 'bottom' && item.signalType === 'ethernet')).toBe(true);
+      expect(switchNode.ports.every(item => portDirection(switchNode, item) === 'south')).toBe(true);
+      expect(switchNameStripeY(switchNode)).toBe(0);
     } finally {
       useCanvasStore.setState(previous, true);
     }
   });
 
-  it('lays ethernet switch ports across top and bottom rails and expands horizontally', () => {
+  it('lays legacy Ethernet switch ports across one bottom rail and expands horizontally', () => {
     const ports = Array.from({ length: 24 }, (_, i): Port => ({ id: `eth-${i}`, label: `ETH ${i + 1}`, side: 'bidirectional', position: i < 12 ? 'top' : 'bottom', signalType: 'ethernet' }));
     const switchNode: Node = { ...node('switch', { x: 0, y: 0 }, 'output'), ports, layout: 'ethernet-switch' };
     const top = portPosition(switchNode, 'eth-0'), bottom = portPosition(switchNode, 'eth-23');
 
     expect(isEthernetSwitch(switchNode)).toBe(true);
     expect(nodeWidth(switchNode)).toBeGreaterThan(NODE_WIDTH);
-    expect(nodeHeight(switchNode)).toBe(ethernetLabelDepth(switchNode) * 2 + 40);
-    expect(portDirection(switchNode, ports[0])).toBe('north');
+    expect(nodeHeight(switchNode)).toBe(100);
+    expect(portDirection(switchNode, ports[0])).toBe('south');
     expect(portDirection(switchNode, ports[23])).toBe('south');
-    expect(top.y).toBe(switchNode.position.y);
+    expect(top.y).toBe(switchNode.position.y + nodeHeight(switchNode));
     expect(bottom.y).toBe(switchNode.position.y + nodeHeight(switchNode));
     expect(bottom.x).toBeGreaterThan(top.x);
     expect(ethernetPortPitch(switchNode)).toBe(GRID);
-    expect(bottom.x - top.x).toBe(ethernetPortPitch(switchNode) * 11);
-    expect(top.x + portPosition(switchNode, 'eth-11').x).toBe(nodeWidth(switchNode));
-    expect(switchNameStripeY(switchNode)).toBe(nodeHeight(switchNode) / 2 - 20);
+    expect(bottom.x - top.x).toBe(ethernetPortPitch(switchNode) * 23);
+    expect(top.x + bottom.x).toBe(nodeWidth(switchNode));
+    expect(switchNameStripeY(switchNode)).toBe(0);
     const target: Node = { ...node('target', { x: nodeWidth(switchNode) + GRID * 4, y: 0 }, 'input'), ports: [{ id: 'in', label: 'IN', side: 'bidirectional', position: 'top', signalType: 'ethernet' }], layout: 'ethernet-switch' };
-    const route = routeEdges([{ id: 'network', source: top, target: portPosition(target, 'in'), sourceNodeId: switchNode.id, targetNodeId: target.id, sourceSide: 'north', targetSide: 'north' }], [switchNode, target])[0];
+    const route = routeEdges([{ id: 'network', source: top, target: portPosition(target, 'in'), sourceNodeId: switchNode.id, targetNodeId: target.id, sourceSide: 'south', targetSide: 'south' }], [switchNode, target])[0];
     expect(route.points[0]).toEqual(top);
     expect(route.points.at(-1)).toEqual(portPosition(target, 'in'));
     expect(route.points.slice(1).every((point, i) => point.x === route.points[i].x || point.y === route.points[i].y)).toBe(true);
@@ -301,7 +426,7 @@ describe('cable-first auto alignment', () => {
     expect(portPosition(topOnly, 'top-port').x).toBe(nodeWidth(topOnly) / 2);
     expect(portPosition(bottomOnly, 'bottom-port').x).toBe(nodeWidth(bottomOnly) / 2);
     expect(nodeHeight(topOnly)).toBe(100);
-    expect(switchNameStripeY(topOnly)).toBe(nodeHeight(topOnly) - 40);
+    expect(switchNameStripeY(topOnly)).toBe(0);
     expect(switchNameStripeY(bottomOnly)).toBe(0);
   });
 
@@ -369,7 +494,7 @@ describe('cable-first auto alignment', () => {
       targetNodeId: item.targetNodeId,
     })), alignedNodes);
 
-    expect(aligned.get('target')!.position.x - aligned.get('source')!.position.x - NODE_WIDTH).toBe(264);
+    expect(aligned.get('target')!.position.x - aligned.get('source')!.position.x - NODE_WIDTH).toBe(144);
     expect(routes.every(route => route.points.length > 1)).toBe(true);
     for (let i = 0; i < routes.length; i++) for (let j = i + 1; j < routes.length; j++) expect(routesOverlap(routes[i].points, routes[j].points)).toBe(false);
   });

@@ -1,4 +1,4 @@
-import { HALF_GRID, cableObstacleRect, createRoutingScene, routeEdgesInScene } from './geometry';
+import { HALF_GRID, cableObstacleRect, createRoutingScene, createRoutingStats, routeEdgesInScene } from './geometry';
 import type { RoutingScene } from './geometry';
 import type { RoutingWorkerRequest, RoutingWorkerResponse, RoutingWorkerTelemetry } from './routingWorkerProtocol';
 
@@ -20,6 +20,7 @@ export const createRoutingRequestProcessor = (now: Clock = systemClock) => {
     const edgeCount = Array.isArray(request.edges) ? request.edges.length : 0;
     const nodeCount = Array.isArray(request.nodes) ? request.nodes.length : 0;
     let cacheHit = false, sceneKeyMs = 0, sceneBuildMs = 0, routingMs = 0;
+    const routeStats = createRoutingStats();
     try {
       const keyStart = now();
       const key = sceneKey(request);
@@ -33,12 +34,12 @@ export const createRoutingRequestProcessor = (now: Clock = systemClock) => {
         sceneBuildMs = now() - buildStart;
       }
       const routingStart = now();
-      const routes = routeEdgesInScene(request.edges, cachedScene!, request.options);
+      const routes = routeEdgesInScene(request.edges, cachedScene!, { ...request.options, stats: routeStats });
       const routingEnd = now();
       routingMs = routingEnd - routingStart;
       const telemetry: RoutingWorkerTelemetry = {
         edgeCount, nodeCount, sceneCacheHit: cacheHit, sceneKeyMs, sceneBuildMs, routingMs,
-        workerTotalMs: routingEnd - totalStart,
+        workerTotalMs: routingEnd - totalStart, routeStats,
       };
       return { requestId: request.requestId, routes, telemetry };
     } catch (error) {
@@ -48,7 +49,7 @@ export const createRoutingRequestProcessor = (now: Clock = systemClock) => {
         error: error instanceof Error ? error.message : 'Routing failed',
         telemetry: {
           edgeCount, nodeCount, sceneCacheHit: cacheHit, sceneKeyMs, sceneBuildMs, routingMs,
-          workerTotalMs: end - totalStart,
+          workerTotalMs: end - totalStart, routeStats,
         },
       };
     }

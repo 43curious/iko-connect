@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #ffffff;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #18181b;
+  --primary-foreground: #fafafa;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #71717a;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --destructive: #dc2626;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #a1a1aa;
+  --radius: .625rem;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #18181b;
+  --sidebar-primary: #18181b;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-accent: #f4f4f5;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #e4e4e7;
+  --sidebar-ring: #a1a1aa;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@layer base {
+  * { @apply border-border; box-sizing: border-box; }
+  html { font-family: var(--font-sans); color: var(--foreground); background: var(--background); font-synthesis: none; text-rendering: optimizeLegibility; }
+  body { margin: 0; min-width: 320px; }
+  button, input, select, textarea { font: inherit; }
+  button, [role="button"] { cursor: pointer; }
+  a { color: inherit; text-decoration: none; }
+  :where(a, button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+}
+
+/* Native server-rendered forms use the same tokens as the React primitives. */
+.form-input { display: block; width: 100%; height: 36px; border: 1px solid var(--input); border-radius: 6px; padding: 8px 12px; background: var(--background); color: var(--foreground); font-size: 14px; box-shadow: 0 1px 2px #00000005; }
+.form-input::placeholder { color: var(--muted-foreground); }
+.form-input:focus-visible { outline: 3px solid color-mix(in srgb, var(--ring) 50%, transparent); outline-offset: 0; }
+.ui-panel { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--card); }
+.ui-brand { display: inline-flex; flex-shrink: 0; align-items: center; gap: 9px; font-size: 14px; font-weight: 650; letter-spacing: -.025em; }
+.ui-mark { position: relative; display: block; flex: 0 0 28px; width: 28px; height: 28px; overflow: hidden; border-radius: 7px; background: var(--primary); }
+.ui-mark i { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: white; }
+.ui-mark i:nth-child(1) { left: 6px; top: 7px; box-shadow: 0 10px 0 white; }
+.ui-mark i:nth-child(2) { right: 6px; top: 7px; box-shadow: 0 10px 0 white; }
+.ui-mark i:nth-child(3) { left: 8px; top: 13px; width: 12px; height: 2px; transform: rotate(-28deg); }
+.ui-eyebrow { margin: 0 0 10px; color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
+.ui-badge { display: inline-flex; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); color: var(--muted-foreground); font-size: 11px; font-weight: 500; }
+.skip-link { position: fixed; top: 8px; left: 16px; z-index: 100; padding: 10px 14px; border-radius: 6px; color: white; background: var(--primary); transform: translateY(-150%); }
+.skip-link:focus { transform: none; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }

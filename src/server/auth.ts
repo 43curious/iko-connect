@@ -11,6 +11,22 @@ const SCRYPT_BLOCK_SIZE = 8;
 const SCRYPT_PARALLELISM = 1;
 const SESSION_COOKIE = import.meta.env.PROD ? '__Host-iko_session' : 'iko_session';
 const DUMMY_SALT = Buffer.from('iko-connect-login', 'utf8');
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 10;
+
+/** Shared by login and registration; counting before scrypt limits unauthenticated CPU work.
+ * ponytail: per-IP limit also affects NAT users; use a distributed rate limiter if traffic grows beyond one SQLite instance.
+ */
+export const allowAuthAttempt = (address: string, now = Date.now()) => {
+  database.prepare('DELETE FROM auth_attempts WHERE expires_at <= ?').run(now);
+  const key = tokenHash(address);
+  const row = database.prepare(`INSERT INTO auth_attempts (address_hash, attempts, expires_at) VALUES (?, 1, ?)
+    ON CONFLICT(address_hash) DO UPDATE SET
+      attempts = CASE WHEN expires_at <= ? THEN 1 ELSE attempts + 1 END,
+      expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
+    RETURNING attempts, expires_at`).get(key, now + AUTH_WINDOW_MS, now, now) as { attempts: number; expires_at: number };
+  return row.attempts <= AUTH_MAX_ATTEMPTS ? 0 : Math.ceil((row.expires_at - now) / 1000);
+};
 
 export type AuthUser = { id: string; email: string; displayName: string };
 export type AuthSession = { user: AuthUser; csrfToken: string; expiresAt: number };

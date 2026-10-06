@@ -1,10 +1,16 @@
 import { create } from 'zustand';
 import { nanoid } from 'nanoid';
-import { CATEGORY_COLORS, NODE_TYPES, templateSignal } from '../nodes/NodeTypes';
+import { CATEGORY_COLORS, NODE_TYPES, recognizedLayout, templateSignal } from '../nodes/NodeTypes';
 import { hasEthernetPort } from '../types/graph';
 import type { Edge, Node, Port, SignalType, Viewport, Vlan, XY } from '../types/graph';
-import { cableCorridorGap, GRID, nodeHeight, nodeWidth, shortestNodeY, snapXY } from '../components/canvas/geometry';
+import { cableCorridorGap, GRID, nodeHeight, nodeWidth, portDirection, portPosition, snapToGrid, snapXY } from '../components/canvas/geometry';
 import { canvasDataFromState, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import { createGraphIndex } from '../graph/indexes';
+import { CABLE_CATEGORIES, cableCategory } from '../graph/cableCategories';
+import type { CableCategory } from '../graph/cableCategories';
+import { canConnect, followPortDirections, portsAreCompatible, reconnectCables } from '../graph/connections';
+import type { CableEnd } from '../graph/connections';
+export { portsAreCompatible } from '../graph/connections';
 
 type Space = { name: string; color: string };
 type Snapshot = Pick<CanvasState, 'nodes' | 'edges' | 'spaces' | 'vlans'>;
@@ -17,6 +23,7 @@ interface CanvasState {
   vlans: Vlan[];
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
+  selectedEdgeIds: string[];
   selectedVlanId: string | null;
   selectedNodeIds: string[];
   draggingNodeId: string | null;
@@ -28,7 +35,7 @@ interface CanvasState {
   past: Snapshot[];
   future: Snapshot[];
   addNode: (type: string, position: XY) => void;
-  addCustomNode: (label: string, inputs: (string | Pick<Port, 'label' | 'signalType' | 'position'>)[], outputs: (string | Pick<Port, 'label' | 'signalType' | 'position'>)[], position: XY, category?: string, catalogId?: string, bidirectional?: (string | Pick<Port, 'label' | 'signalType' | 'position'>)[], emoji?: string) => void;
+  addCustomNode: (label: string, inputs: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], outputs: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], position: XY, category?: string, catalogId?: string, bidirectional?: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], emoji?: string, layout?: Node['layout']) => void;
   pasteNodes: (nodes: Node[], edges: Edge[], offset: XY) => void;
   importCanvas: (data: Snapshot & { viewport: Viewport }) => void;
   updateCatalogCategory: (catalogId: string, category: string, label?: string) => void;
@@ -36,12 +43,15 @@ interface CanvasState {
   updateNode: (id: string, updates: Partial<Node>) => void;
   deleteNode: (id: string) => void;
   addEdge: (sourceNodeId: string, sourcePortId: string, targetNodeId: string, targetPortId: string) => void;
-  setEdgeWaypoints: (id: string, waypoints: XY[]) => void;
+  setEdgeWaypoints: (id: string, waypoints: XY[], snap?: boolean) => void;
   resetEdgeRoute: (id: string) => void;
   deleteEdge: (id: string) => void;
   setViewport: (viewport: Viewport) => void;
   selectNode: (id: string | null, additive?: boolean) => void;
-  selectEdge: (id: string | null) => void;
+  selectEdge: (id: string | null, additive?: boolean) => void;
+  selectEdges: (ids: string[]) => void;
+  reconnectEdges: (ids: string[], end: CableEnd, nodeId: string, portId: string) => string | undefined;
+  deleteEdges: (ids: string[]) => void;
   selectVlan: (id: string | null) => void;
   selectAll: () => void;
   setDraggingNode: (id: string | null) => void;
@@ -71,6 +81,10 @@ const snap = (s: CanvasState): Snapshot => ({ nodes: s.nodes, edges: s.edges, sp
 const withHistory = (s: CanvasState) => s.transaction ? {} : ({ past: [...s.past.slice(-49), snap(s)], future: [] });
 const snapshotChanged = (a: Snapshot, b: Snapshot) => JSON.stringify(a) !== JSON.stringify(b);
 const samePosition = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
+const edgeSelection = (ids: string[], edges: Edge[]) => {
+  const known = new Set(edges.map(edge => edge.id)), selectedEdgeIds = [...new Set(ids)].filter(id => known.has(id));
+  return { selectedEdgeId: selectedEdgeIds.length === 1 ? selectedEdgeIds[0] : null, selectedEdgeIds };
+};
 const geometryChanged = (a: Pick<Snapshot, 'nodes' | 'edges'>, b: Pick<Snapshot, 'nodes' | 'edges'>) => {
   if (a.nodes.length !== b.nodes.length || a.edges.length !== b.edges.length) return true;
   const nodes = new Map(b.nodes.map(node => [node.id, node]));
@@ -98,9 +112,7 @@ const expandLabels = (labels: string[]) => labels.flatMap(label => {
   return Array.from({ length: end - start + 1 }, (_, i) => `${before}${start + i}${after}`);
 });
 const port = (label: string, side: Port['side'], position?: Port['position']): Port => ({ id: nanoid(8), label: label.trim(), side, position, signalType: templateSignal(label) });
-const customPort = (x: string | Pick<Port, 'label' | 'signalType' | 'position'>, side: Port['side']): Port => typeof x === 'string' ? port(x, side) : { id: nanoid(8), label: x.label.trim(), side, position: x.position, signalType: x.signalType };
-const canConnect = (source: Port, target: Port) => ['output', 'bidirectional'].includes(source.side) && ['input', 'bidirectional'].includes(target.side);
-export const portsAreCompatible = (a: Port, b: Port) => a.signalType === b.signalType && (canConnect(a, b) || canConnect(b, a));
+const customPort = (x: string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>, side: Port['side']): Port => typeof x === 'string' ? port(x, side) : { id: nanoid(8), label: x.label.trim(), side, position: x.position, signalType: x.signalType, ...(x.groupId ? { groupId: x.groupId } : {}) };
 export const NODE_GAP = GRID * 2;
 const AUTO_ALIGN_GAP = GRID * 2;
 const overlaps = (a: Node, b: Node, gap = NODE_GAP) => a.position.x < b.position.x + nodeWidth(b) + gap && a.position.x + nodeWidth(a) + gap > b.position.x && a.position.y < b.position.y + nodeHeight(b) + gap && a.position.y + nodeHeight(a) + gap > b.position.y;
@@ -109,26 +121,17 @@ const firstFree = (node: Node, nodes: Node[]) => {
   for (let i = 0, n = node; i < 200; i++, n = { ...node, position: snapXY({ x: node.position.x + i * step, y: node.position.y + i * step }) }) if (!nodes.some(x => overlaps(n, x))) return n;
   return node;
 };
-const alignGroup = (group: Node[], edges: Edge[], references: Node[] = group) => {
-  const ids = new Set(group.map(n => n.id));
-  const groupEdges = edges.filter(e => ids.has(e.sourceNodeId) && ids.has(e.targetNodeId));
-  const incoming = new Map<string, Edge[]>(), incident = new Map<string, Edge[]>();
-  for (const edge of groupEdges) (incoming.get(edge.targetNodeId) ?? incoming.set(edge.targetNodeId, []).get(edge.targetNodeId)!).push(edge);
-  for (const edge of edges.filter(edge => ids.has(edge.sourceNodeId) || ids.has(edge.targetNodeId))) {
-    (incident.get(edge.sourceNodeId) ?? incident.set(edge.sourceNodeId, []).get(edge.sourceNodeId)!).push(edge);
-    (incident.get(edge.targetNodeId) ?? incident.set(edge.targetNodeId, []).get(edge.targetNodeId)!).push(edge);
-  }
-  const rank: Record<string, number> = {};
-  const stack = new Set<string>();
-  const rankOf = (id: string): number => {
-    if (rank[id] != null) return rank[id];
-    if (stack.has(id)) return 0;
-    stack.add(id);
-    rank[id] = Math.max(0, ...(incoming.get(id) ?? []).map(e => rankOf(e.sourceNodeId) + 1));
-    stack.delete(id);
-    return rank[id];
-  };
-  group.forEach(n => rankOf(n.id));
+type AlignmentIndex = {
+  incident: Map<string, Edge[]>;
+  ports: Map<string, Map<string, Port>>;
+  geometry: Map<string, { width: number; height: number; portY: Map<string, number> }>;
+  rank: Record<string, number>;
+  categories: Map<string, CableCategory>;
+  bands: Map<CableCategory, { top: number; bottom: number }>;
+};
+const alignGroup = (group: Node[], groupEdges: Edge[], placed: Map<string, Node>, { incident, ports, geometry, rank, categories, bands }: AlignmentIndex) => {
+  const bandOrigin = bands.size ? Math.min(...[...bands.values()].map(band => band.top)) : 0;
+  const categoryOrder = (node: Node) => bands.size ? CABLE_CATEGORIES.indexOf(categories.get(node.id)!) : 0;
 
   const x0 = Math.min(...group.map(n => n.position.x));
   const cols = Object.entries(group.reduce<Record<number, Node[]>>((a, n) => ((a[rank[n.id]] ??= []).push(n), a), {})).sort(([a], [b]) => Number(a) - Number(b)).map(([r, ns]) => ({ r: Number(r), ns: ns.sort((a, b) => a.position.y - b.position.y) }));
@@ -144,53 +147,89 @@ const alignGroup = (group: Node[], edges: Edge[], references: Node[] = group) =>
     const next = cols[i + 1];
     if (!next) return;
     const lanes = Math.max(0, ...Array.from({ length: next.r - column.r }, (_, offset) => channels.get(column.r + offset) ?? 0));
-    x += Math.max(...column.ns.map(nodeWidth)) + cableCorridorGap(lanes);
+    x += Math.max(...column.ns.map(node => geometry.get(node.id)!.width)) + cableCorridorGap(lanes);
   });
   const order = new Map(group.map(n => [n.id, n.position.y]));
-  const neighbors = (n: Node) => (incident.get(n.id) ?? []).map(edge => edge.sourceNodeId === n.id ? edge.targetNodeId : edge.sourceNodeId);
-
-  for (let pass = 0; pass < 4; pass++) for (const col of pass % 2 ? [...cols].reverse() : cols) {
-    col.ns.sort((a, b) => {
-      const score = (n: Node) => {
-        const ns = neighbors(n);
-        return ns.length ? ns.reduce((s, id) => s + (order.get(id) ?? n.position.y), 0) / ns.length : n.position.y;
-      };
-      return score(a) - score(b);
+  const neighbors = new Map(group.map(node => [node.id, (incident.get(node.id) ?? []).map(edge => edge.sourceNodeId === node.id ? edge.targetNodeId : edge.sourceNodeId)]));
+  const portOrder = new Map(group.map(node => {
+    const offsets = (incident.get(node.id) ?? []).flatMap(edge => {
+      const source = edge.sourceNodeId === node.id;
+      const other = geometry.get(source ? edge.targetNodeId : edge.sourceNodeId);
+      const ownY = geometry.get(node.id)!.portY.get(source ? edge.sourcePortId : edge.targetPortId);
+      const otherY = other?.portY.get(source ? edge.targetPortId : edge.sourcePortId);
+      return ownY == null || otherY == null ? [] : [otherY - ownY];
     });
+    return [node.id, offsets.reduce((sum, offset) => sum + offset, 0) / (offsets.length || 1)];
+  }));
+  const reversed = [...cols].reverse();
+  for (let pass = 0; pass < 4; pass++) for (const col of pass % 2 ? reversed : cols) {
+    // Neighbor order changes between columns, never during a column's sort.
+    const scores = new Map(col.ns.map(node => {
+      const ids = neighbors.get(node.id)!;
+      return [node.id, ids.length ? ids.reduce((sum, id) => sum + (order.get(id) ?? placed.get(id)?.position.y ?? node.position.y), 0) / ids.length : node.position.y];
+    }));
+    col.ns.sort((a, b) => categoryOrder(a) - categoryOrder(b) || scores.get(a.id)! - scores.get(b.id)! || portOrder.get(a.id)! - portOrder.get(b.id)!);
     col.ns.forEach((n, i) => order.set(n.id, i));
   }
 
-  const placed = new Map(references.map(node => [node.id, node]));
   group.forEach(node => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(rank[node.id])!, y: node.position.y }) }));
-  const connections = (node: Node) => (incident.get(node.id) ?? []).flatMap(edge => {
-    const source = edge.sourceNodeId === node.id, other = placed.get(source ? edge.targetNodeId : edge.sourceNodeId);
-    return other ? [{ node: other, ownPortId: source ? edge.sourcePortId : edge.targetPortId, otherPortId: source ? edge.targetPortId : edge.sourcePortId }] : [];
-  });
-  const gapAfter = (_node: Node, _next?: Node) => AUTO_ALIGN_GAP;
-  const placeColumn = (col: typeof cols[number]) => {
-    const desired = col.ns.map(node => {
+  const connections = new Map(group.map(node => [node.id, (incident.get(node.id) ?? []).flatMap(edge => {
+    const source = edge.sourceNodeId === node.id, otherId = source ? edge.targetNodeId : edge.sourceNodeId;
+    if (!placed.has(otherId)) return [];
+    const ownPortId = source ? edge.sourcePortId : edge.targetPortId, otherPortId = source ? edge.targetPortId : edge.sourcePortId;
+    const other = placed.get(otherId)!;
+    const ownPort = ports.get(node.id)?.get(ownPortId), otherPort = ports.get(otherId)?.get(otherPortId);
+    const ownFace = ownPort && portDirection(node, ownPort), otherFace = otherPort && portDirection(other, otherPort);
+    // Opposing vertical rails need a clear run, not coincident port Y coordinates.
+    const leadGap = ownFace === 'south' && otherFace === 'north' ? -GRID * 3 : ownFace === 'north' && otherFace === 'south' ? GRID * 3 : 0;
+    return [{ otherId, offset: geometry.get(otherId)!.portY.get(otherPortId)! - geometry.get(node.id)!.portY.get(ownPortId)! + leadGap }];
+  })]));
+  const placeColumn = (col: typeof cols[number], ns: Node[] = col.ns) => {
+    const band = bands.get(categories.get(ns[0].id)!);
+    const desired = ns.map(node => {
       const current = placed.get(node.id)!;
-      return connections(current).length ? shortestNodeY(current, connections(current)) : current.position.y;
+      const candidates = connections.get(node.id)!.map(connection => placed.get(connection.otherId)!.position.y + connection.offset).sort((a, b) => a - b);
+      // Upper median minimizes cable length, matching shortestNodeY's tie rule.
+      return candidates.length ? snapToGrid(candidates[Math.floor(candidates.length / 2)]) : current.position.y;
     });
     const ys: number[] = [];
-    col.ns.forEach((node, i) => ys.push(i ? Math.max(desired[i], ys[i - 1] + nodeHeight(col.ns[i - 1]) + gapAfter(col.ns[i - 1], node)) : desired[i]));
+    // Switch heights are not grid multiples; round pitch up before snapping.
+    ns.forEach((node, i) => {
+      const minimum = i ? ys[i - 1] + Math.ceil((geometry.get(ns[i - 1].id)!.height + AUTO_ALIGN_GAP) / GRID) * GRID : 0;
+      // Pack device rows first; translate the whole column toward its cable anchors.
+      ys.push(minimum);
+    });
     const shifts = ys.map((y, i) => desired[i] - y).sort((a, b) => a - b);
     const middle = Math.floor(shifts.length / 2);
-    const shift = shifts.length % 2 ? shifts[middle] : (shifts[middle - 1] + shifts[middle]) / 2;
-    col.ns.forEach((node, i) => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(col.r)!, y: ys[i] + shift }) }));
+    // An even median has equally good cable anchors: keep the closest current
+    // position instead of averaging ties and drifting the entire diagram.
+    let shift = shifts.length % 2 ? shifts[middle] : Math.max(shifts[middle - 1], Math.min(placed.get(ns[0].id)!.position.y, shifts[middle]));
+    if (band) {
+      // A tall device in another column must not force this column's category gap.
+      const preceding = col.ns.filter(node => categoryOrder(node) < categoryOrder(ns[0]));
+      const localTop = preceding.length ? Math.ceil((Math.max(...preceding.map(node => placed.get(node.id)!.position.y + geometry.get(node.id)!.height)) + GRID * 3) / GRID) * GRID : bandOrigin;
+      shift = Math.max(localTop, Math.min(snapToGrid(shift), Math.floor((band.bottom - ys.at(-1)! - geometry.get(ns.at(-1)!.id)!.height) / GRID) * GRID));
+    }
+    ns.forEach((node, i) => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(col.r)!, y: ys[i] + shift }) }));
   };
   // Repeated cable-driven sweeps align connected ports while preserving clear component gaps.
-  for (let pass = 0; pass < 6; pass++) for (const col of pass % 2 ? [...cols].reverse() : cols) placeColumn(col);
-  return cols.flatMap(col => col.ns.map(node => placed.get(node.id)!));
+  for (let pass = 0; pass < 6; pass++) for (const col of pass % 2 ? reversed : cols) {
+    if (!bands.size) placeColumn(col);
+    else for (const category of CABLE_CATEGORIES) {
+      const ns = col.ns.filter(node => categories.get(node.id) === category);
+      if (ns.length) placeColumn(col, ns);
+    }
+  }
 };
-const packSpaces = (nodes: Node[], names: string[]): Node[] => {
-  let cursor = Math.min(...nodes.map(node => node.position.x));
-  return names.flatMap(name => {
-    const group = nodes.filter(node => (node.space || 'No space') === name);
+const packSpaces = (placed: Map<string, Node>, groups: string[][], geometry: AlignmentIndex['geometry'], spaceGaps: number[]): Node[] => {
+  let cursor = Infinity;
+  for (const node of placed.values()) cursor = Math.min(cursor, node.position.x);
+  return groups.flatMap((ids, i) => {
+    const group = ids.map(id => placed.get(id)!);
     if (!group.length) return [];
-    const left = Math.min(...group.map(node => node.position.x)), right = Math.max(...group.map(node => node.position.x + nodeWidth(node)));
+    const left = Math.min(...group.map(node => node.position.x)), right = Math.max(...group.map(node => node.position.x + geometry.get(node.id)!.width));
     const moved = group.map(node => ({ ...node, position: { ...node.position, x: node.position.x + cursor - left } }));
-    cursor += right - left + GRID * 3;
+    cursor += right - left + spaceGaps[i];
     return moved;
   });
 };
@@ -198,23 +237,106 @@ const packSpaces = (nodes: Node[], names: string[]): Node[] => {
 /** Places components from cable topology while keeping each space contiguous. */
 export const alignNodesForCables = (nodes: Node[], edges: Edge[], spaces: Space[] = []): Node[] => {
   if (!nodes.length) return [];
-  const names = [...spaces.map(space => space.name), ...nodes.map(node => node.space || 'No space').filter((name, i, all) => !spaces.some(space => space.name === name) && all.indexOf(name) === i)];
+  const { nodeById: original, portByNodeId } = createGraphIndex(nodes);
+  const geometry: AlignmentIndex['geometry'] = new Map(nodes.map(node => [node.id, { width: nodeWidth(node), height: nodeHeight(node), portY: new Map() }]));
+  const groups = new Map<string, string[]>(), groupEdges = new Map<string, Edge[]>(), incident = new Map<string, Edge[]>();
+  const incoming = new Map<string, Edge[]>(), categoryCounts = new Map<string, Map<CableCategory, number>>();
+  for (const node of nodes) {
+    const name = node.space || 'No space';
+    (groups.get(name) ?? groups.set(name, []).get(name)!).push(node.id);
+  }
+  const declared = new Set(spaces.map(space => space.name));
+  const names = [...spaces.map(space => space.name), ...[...groups.keys()].filter(name => !declared.has(name))];
+  const memberships = names.map(name => groups.get(name) ?? []);
+  const spaceOrder = new Map(names.map((name, i) => [name, i])), boundaryChanges = names.map(() => 0);
+  for (const edge of edges) {
+    const source = original.get(edge.sourceNodeId), target = original.get(edge.targetNodeId);
+    const sourcePort = portByNodeId.get(edge.sourceNodeId)?.get(edge.sourcePortId);
+    const category = sourcePort && cableCategory(sourcePort);
+    if (source && target) {
+      const from = spaceOrder.get(source.space || 'No space')!, to = spaceOrder.get(target.space || 'No space')!;
+      boundaryChanges[Math.min(from, to)]++;
+      boundaryChanges[Math.max(from, to)]--;
+    }
+    for (const [id, portId] of [[edge.sourceNodeId, edge.sourcePortId], [edge.targetNodeId, edge.targetPortId]]) {
+      (incident.get(id) ?? incident.set(id, []).get(id)!).push(edge);
+      const node = original.get(id), ports = geometry.get(id)?.portY;
+      if (node && category) {
+        const counts = categoryCounts.get(id) ?? new Map<CableCategory, number>();
+        counts.set(category, (counts.get(category) ?? 0) + 1);
+        categoryCounts.set(id, counts);
+      }
+      if (node && ports && !ports.has(portId)) ports.set(portId, portPosition({ ...node, position: { x: 0, y: 0 } }, portId).y);
+    }
+    if (source && target && (source.space || 'No space') === (target.space || 'No space')) {
+      const name = source.space || 'No space';
+      (groupEdges.get(name) ?? groupEdges.set(name, []).get(name)!).push(edge);
+      (incoming.get(edge.targetNodeId) ?? incoming.set(edge.targetNodeId, []).get(edge.targetNodeId)!).push(edge);
+    }
+  }
+  let boundaryLanes = 0;
+  const spaceGaps = boundaryChanges.map(change => cableCorridorGap(boundaryLanes += change));
+  const rank: Record<string, number> = Object.create(null), stack = new Set<string>();
+  const rankOf = (id: string): number => {
+    if (rank[id] != null) return rank[id];
+    if (stack.has(id)) return 0;
+    stack.add(id);
+    rank[id] = Math.max(0, ...(incoming.get(id) ?? []).map(edge => rankOf(edge.sourceNodeId) + 1));
+    stack.delete(id);
+    return rank[id];
+  };
+  memberships.forEach(ids => ids.forEach(rankOf));
+  // ponytail: one dominant band per component; use joint port-aware layout if
+  // mixed-device connections still dominate crossings. Never reorder its ports.
+  const categories = new Map(nodes.map(node => {
+    const counts = categoryCounts.get(node.id) ?? new Map<CableCategory, number>();
+    if (!counts.size) for (const port of node.ports) {
+      const category = cableCategory(port);
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+    }
+    const category = [...CABLE_CATEGORIES].sort((a, b) => (counts.get(b) ?? 0) - (counts.get(a) ?? 0))[0];
+    return [node.id, category];
+  }));
+  const bands: AlignmentIndex['bands'] = new Map();
+  if (new Set(categories.values()).size > 1) {
+    const heights = new Map<CableCategory, number>();
+    for (const ids of memberships) {
+      const columns = new Map<string, number>();
+      for (const id of ids) {
+        const category = categories.get(id)!, key = `${rank[id]}:${category}`;
+        const height = (columns.get(key) ?? 0) + Math.ceil((geometry.get(id)!.height + AUTO_ALIGN_GAP) / GRID) * GRID;
+        columns.set(key, height);
+        heights.set(category, Math.max(heights.get(category) ?? 0, height));
+      }
+    }
+    let top = Math.min(...nodes.map(node => snapToGrid(node.position.y)));
+    for (const category of CABLE_CATEGORIES) {
+      const height = heights.get(category);
+      if (!height) continue;
+      const railRoom = category === 'ethernet' ? Math.max(...nodes.filter(node => categories.get(node.id) === category).map(node => geometry.get(node.id)!.height)) + GRID * 3 : 0;
+      const bottom = top + height - AUTO_ALIGN_GAP + Math.ceil(railRoom / GRID) * GRID;
+      bands.set(category, { top, bottom });
+      top = bottom + GRID * 3;
+    }
+  }
   let aligned = nodes.map(node => ({ ...node, position: snapXY(node.position) }));
   for (let pass = 0; pass < 4; pass++) {
     const next = new Map(aligned.map(node => [node.id, node]));
-    for (const name of names) {
-      const current = [...next.values()];
-      const group = current.filter(node => (node.space || 'No space') === name);
-      if (group.length) alignGroup(group, edges, current).forEach(node => next.set(node.id, node));
-    }
-    aligned = packSpaces([...next.values()], names);
+    names.forEach((name, i) => {
+      const group = memberships[i].map(id => next.get(id)!);
+      if (group.length) alignGroup(group, groupEdges.get(name) ?? [], next, { incident, ports: portByNodeId, geometry, rank, categories, bands });
+    });
+    const packed = packSpaces(next, memberships, geometry, spaceGaps);
+    const stable = packed.length === aligned.length && packed.every((node, i) => node.id === aligned[i].id && samePosition(node.position, aligned[i].position));
+    aligned = packed;
+    if (stable) break;
   }
   return aligned;
 };
 
 const makeNode = (typeId: string, position: XY): Node => {
   const t = NODE_TYPES.find(n => n.id === typeId) ?? NODE_TYPES.find(n => n.id === 'generic-mixer')!;
-  const bidirectional = t.defaultBidirectional?.flatMap(label => expandLabels([label])).map(label => ({ id: nanoid(8), label, side: 'bidirectional' as const, position: t.layout === 'ethernet-switch' ? 'top' as const : 'left' as const, signalType: templateSignal(label) })) ?? [];
+  const bidirectional = t.defaultBidirectional?.flatMap(label => expandLabels([label])).map(label => ({ id: nanoid(8), label, side: 'bidirectional' as const, position: t.layout === 'ethernet-switch' ? 'bottom' as const : 'left' as const, signalType: templateSignal(label) })) ?? [];
   return {
     id: nanoid(8),
     label: t.label,
@@ -223,7 +345,7 @@ const makeNode = (typeId: string, position: XY): Node => {
     catalogId: typeId,
     layout: t.layout,
     position: snapXY(position),
-    ports: [...expandLabels(t.defaultInputs).map(x => port(x, 'input')), ...expandLabels(t.defaultOutputs).map(x => port(x, 'output')), ...bidirectional],
+    ports: [...expandLabels(t.defaultInputs).map(x => port(x, t.layout === 'patchbay' ? 'bidirectional' : 'input', t.layout === 'patchbay' ? 'left' : undefined)), ...expandLabels(t.defaultOutputs).map(x => port(x, t.layout === 'patchbay' ? 'bidirectional' : 'output', t.layout === 'patchbay' ? 'right' : undefined)), ...bidirectional],
     notes: '',
   };
 };
@@ -248,6 +370,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   spaces: [{ name: 'TV set', color: '#c7d2fe' }, { name: 'Control room', color: '#bbf7d0' }],
   selectedNodeId: null,
   selectedEdgeId: null,
+  selectedEdgeIds: [],
   selectedVlanId: null,
   selectedNodeIds: [],
   draggingNodeId: null,
@@ -257,29 +380,37 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   past: [],
   future: [],
   addNode: (type, position) => set(s => ({ ...withHistory(s), nodes: [...s.nodes, firstFree(makeNode(type, position), s.nodes)], geometryRevision: s.geometryRevision + 1 })),
-  addCustomNode: (label, inputs, outputs, position, category = 'Custom', catalogId, bidirectional = [], emoji) => set(s => {
-    const layout = catalogId === 'ethernet-switch' ? 'ethernet-switch' as const : undefined;
-    const switchLabels = bidirectional.filter(Boolean).flatMap(x => typeof x === 'string' ? expandLabels([x]).map(label => ({ label, signalType: 'ethernet' as const, position: 'top' as const })) : [{ label: x.label, signalType: 'ethernet' as const, position: x.position === 'bottom' ? 'bottom' as const : 'top' as const }]);
-    const switchPorts = layout === 'ethernet-switch' ? switchLabels.map(({ label, signalType, position }) => ({ id: nanoid(8), label, side: 'bidirectional' as const, position, signalType })) : [];
-    const node = { id: nanoid(8), label: label || 'Custom Device', category, headerColor: CATEGORY_COLORS[category] ?? CATEGORY_COLORS.Custom, emoji, catalogId, layout, position: snapXY(position), ports: [...inputs.filter(Boolean).flatMap(x => typeof x === 'string' ? expandLabels([x]).map(y => port(y, 'input')) : [customPort(x, 'input')]), ...outputs.filter(Boolean).flatMap(x => typeof x === 'string' ? expandLabels([x]).map(y => port(y, 'output')) : [customPort(x, 'output')]), ...(switchPorts.length ? switchPorts : bidirectional.filter(Boolean).flatMap(x => typeof x === 'string' ? expandLabels([x]).map(y => port(y, 'bidirectional', 'left')) : [customPort(x, 'bidirectional')]))], notes: '' };
+  addCustomNode: (label, inputs, outputs, position, category = 'Custom', catalogId, bidirectional = [], emoji, requestedLayout) => set(s => {
+    const layout = recognizedLayout(requestedLayout, category, catalogId);
+    const directional = (items: typeof inputs, side: 'input' | 'output') => items.filter(Boolean).flatMap(x => {
+      const capability = layout === 'patchbay' && (typeof x === 'string' || !x.position) ? 'bidirectional' : side;
+      const position = layout === 'patchbay' ? side === 'input' ? 'left' : 'right' : undefined;
+      return typeof x === 'string' ? expandLabels([x]).map(label => port(label, capability, position)) : [customPort({ ...x, position: position ?? x.position }, capability)];
+    });
+    const switchLabels = bidirectional.filter(Boolean).flatMap(x => typeof x === 'string' ? expandLabels([x]).map(label => ({ label, signalType: templateSignal(label), position: 'bottom' as const, groupId: undefined })) : [{ label: x.label, signalType: x.signalType, position: x.position ?? 'bottom' as const, groupId: x.groupId }]);
+    const switchPorts = layout === 'ethernet-switch' ? switchLabels.map(({ label, signalType, position, groupId }) => ({ id: nanoid(8), label, side: 'bidirectional' as const, position, signalType, ...(groupId ? { groupId } : {}) })) : [];
+    const node = { id: nanoid(8), label: label || 'Custom Device', category, headerColor: CATEGORY_COLORS[category] ?? CATEGORY_COLORS.Custom, emoji, catalogId, layout, position: snapXY(position), ports: [...directional(inputs, 'input'), ...directional(outputs, 'output'), ...(switchPorts.length ? switchPorts : bidirectional.filter(Boolean).flatMap(x => typeof x === 'string' ? expandLabels([x]).map(y => port(y, 'bidirectional', 'left')) : [customPort(x, 'bidirectional')]))], notes: '' };
     return { ...withHistory(s), nodes: [...s.nodes, firstFree(node, s.nodes)], geometryRevision: s.geometryRevision + 1 };
   }),
   pasteNodes: (copies, copiedEdges, offset) => set(s => {
     if (!copies.length) return s;
-    const nodeIds = new Map<string, string>(), portIds = new Map<string, string>();
+    const nodeIds = new Map<string, string>(), portIds = new Map<string, string>(), shifts = new Map<string, XY>();
     let occupied = s.nodes;
     const nodes = copies.map(copy => {
       const ports = copy.ports.map(port => ({ ...port, id: nanoid(8) }));
       copy.ports.forEach((port, i) => portIds.set(port.id, ports[i].id));
       const node = firstFree({ ...copy, id: nanoid(8), position: snapXY({ x: copy.position.x + offset.x, y: copy.position.y + offset.y }), ports }, occupied);
-      nodeIds.set(copy.id, node.id); occupied = [...occupied, node];
+      nodeIds.set(copy.id, node.id);
+      shifts.set(copy.id, { x: node.position.x - copy.position.x, y: node.position.y - copy.position.y });
+      occupied = [...occupied, node];
       return node;
     });
     const edges = copiedEdges.flatMap(edge => {
       const sourceNodeId = nodeIds.get(edge.sourceNodeId), targetNodeId = nodeIds.get(edge.targetNodeId), sourcePortId = portIds.get(edge.sourcePortId), targetPortId = portIds.get(edge.targetPortId);
-      return sourceNodeId && targetNodeId && sourcePortId && targetPortId ? [{ ...edge, id: nanoid(8), sourceNodeId, targetNodeId, sourcePortId, targetPortId }] : [];
+      const shift = shifts.get(edge.sourceNodeId)!;
+      return sourceNodeId && targetNodeId && sourcePortId && targetPortId ? [{ ...edge, id: nanoid(8), sourceNodeId, targetNodeId, sourcePortId, targetPortId, waypoints: edge.waypoints?.map(point => ({ x: point.x + shift.x, y: point.y + shift.y })) }] : [];
     });
-    return { ...withHistory(s), nodes: occupied, edges: [...s.edges, ...edges], selectedNodeId: nodes[0].id, selectedNodeIds: nodes.map(node => node.id), selectedEdgeId: null, selectedVlanId: null, geometryRevision: s.geometryRevision + 1 };
+    return { ...withHistory(s), nodes: occupied, edges: [...s.edges, ...edges], selectedNodeId: nodes[0].id, selectedNodeIds: nodes.map(node => node.id), selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, geometryRevision: s.geometryRevision + 1 };
   }),
   importCanvas: data => set(s => {
     if (!data.nodes.length) return s;
@@ -308,26 +439,27 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     });
     const edges = data.edges.flatMap(edge => {
       const sourceNodeId = nodeIds.get(edge.sourceNodeId), targetNodeId = nodeIds.get(edge.targetNodeId), sourcePortId = portIds.get(edge.sourcePortId), targetPortId = portIds.get(edge.targetPortId);
-      return sourceNodeId && targetNodeId && sourcePortId && targetPortId ? [{ ...edge, id: nanoid(8), sourceNodeId, targetNodeId, sourcePortId, targetPortId }] : [];
+      return sourceNodeId && targetNodeId && sourcePortId && targetPortId ? [{ ...edge, id: nanoid(8), sourceNodeId, targetNodeId, sourcePortId, targetPortId, waypoints: edge.waypoints?.map(point => ({ x: point.x + dx, y: point.y + dy })) }] : [];
     });
     const colors = new Map(data.spaces.map(space => [space.name, space.color]));
     const spaces = importedNames.map(name => ({ name: spaceNames.get(name)!, color: colors.get(name) ?? '#c7d2fe' }));
-    return { ...withHistory(s), nodes: [...s.nodes, ...nodes], edges: [...s.edges, ...edges], spaces: [...s.spaces, ...spaces], vlans: [...s.vlans, ...newVlans], selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: nodes.map(node => node.id), geometryRevision: s.geometryRevision + 1 };
+    return { ...withHistory(s), nodes: [...s.nodes, ...nodes], edges: [...s.edges, ...edges], spaces: [...s.spaces, ...spaces], vlans: [...s.vlans, ...newVlans], selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: nodes.map(node => node.id), geometryRevision: s.geometryRevision + 1 };
   }),
   updateCatalogCategory: (catalogId, category, label) => set(s => {
     const templateLabel = NODE_TYPES.find(template => template.id === catalogId)?.label;
     let changed = false;
-    const nodes = s.nodes.map(node => node.catalogId === catalogId || (!node.catalogId && (node.label === label || node.label === templateLabel)) ? (changed = true, { ...node, catalogId, category, headerColor: CATEGORY_COLORS[category] ?? CATEGORY_COLORS.Custom }) : node);
-    return changed ? { ...withHistory(s), nodes } : s;
+    const nodes = s.nodes.map(node => node.catalogId === catalogId || (!node.catalogId && (node.label === label || node.label === templateLabel)) ? (changed = true, { ...node, catalogId, category, layout: recognizedLayout(recognizedLayout(node.layout, node.category, node.catalogId), category, catalogId), headerColor: CATEGORY_COLORS[category] ?? CATEGORY_COLORS.Custom }) : node);
+    return changed ? { ...withHistory(s), nodes, geometryRevision: s.geometryRevision + Number(nodes.some((node, i) => node.layout !== s.nodes[i].layout)) } : s;
   }),
   reassignCategory: (from, to) => set(s => {
-    const nodes = s.nodes.map(node => node.category === from ? { ...node, category: to, headerColor: CATEGORY_COLORS[to] ?? CATEGORY_COLORS.Custom } : node);
-    return nodes.some((node, i) => node !== s.nodes[i]) ? { ...withHistory(s), nodes } : s;
+    const nodes = s.nodes.map(node => node.category === from ? { ...node, category: to, layout: recognizedLayout(recognizedLayout(node.layout, node.category, node.catalogId), to, node.catalogId), headerColor: CATEGORY_COLORS[to] ?? CATEGORY_COLORS.Custom } : node);
+    return nodes.some((node, i) => node !== s.nodes[i]) ? { ...withHistory(s), nodes, geometryRevision: s.geometryRevision + Number(nodes.some((node, i) => node.layout !== s.nodes[i].layout)) } : s;
   }),
   updateNode: (id, updates) => set(s => {
     const current = s.nodes.find(node => node.id === id);
     if (!current) return s;
     const candidate = { ...current, ...updates, position: updates.position ? snapXY(updates.position) : current.position };
+    candidate.layout = recognizedLayout(candidate.layout ?? recognizedLayout(current.layout, current.category, current.catalogId), candidate.category, candidate.catalogId);
     const knownVlans = new Set(s.vlans.map(vlan => vlan.id));
     const assignments = hasEthernetPort(candidate) ? [...new Set((candidate.vlanIds ?? []).filter(vlanId => knownVlans.has(vlanId)))] : [];
     const next = { ...candidate, vlanIds: assignments.length ? assignments : undefined };
@@ -336,10 +468,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const geometryUpdate = !samePosition(current.position, next.position) || current.layout !== next.layout || current.ports !== next.ports;
     if (!updates.ports) return { ...withHistory(s), nodes, geometryRevision: s.geometryRevision + Number(geometryUpdate) };
     const portIds = new Set(next.ports.map(item => item.id));
-    const edges = s.edges.filter(edge => (edge.sourceNodeId !== id || portIds.has(edge.sourcePortId)) && (edge.targetNodeId !== id || portIds.has(edge.targetPortId)));
-    return { ...withHistory(s), nodes, edges, geometryRevision: s.geometryRevision + Number(geometryUpdate || edges.length !== s.edges.length) };
+    const retained = s.edges.filter(edge => (edge.sourceNodeId !== id || portIds.has(edge.sourcePortId)) && (edge.targetNodeId !== id || portIds.has(edge.targetPortId)));
+    const edges = followPortDirections(retained, current, next);
+    return { ...withHistory(s), nodes, edges, ...edgeSelection(s.selectedEdgeIds, edges), geometryRevision: s.geometryRevision + Number(geometryUpdate || edges.length !== s.edges.length) };
   }),
-  deleteNode: id => set(s => s.nodes.some(node => node.id === id) ? ({ ...withHistory(s), nodes: s.nodes.filter(n => n.id !== id), edges: s.edges.filter(e => e.sourceNodeId !== id && e.targetNodeId !== id), selectedNodeId: null, selectedNodeIds: [], selectedVlanId: null, geometryRevision: s.geometryRevision + 1 }) : s),
+  deleteNode: id => set(s => s.nodes.some(node => node.id === id) ? ({ ...withHistory(s), nodes: s.nodes.filter(n => n.id !== id), edges: s.edges.filter(e => e.sourceNodeId !== id && e.targetNodeId !== id), selectedNodeId: null, selectedNodeIds: [], selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, geometryRevision: s.geometryRevision + 1 }) : s),
   addEdge: (firstNodeId, firstPortId, secondNodeId, secondPortId) => set(s => {
     if (firstNodeId === secondNodeId && firstPortId === secondPortId) return s;
     const first = s.nodes.find(node => node.id === firstNodeId)?.ports.find(item => item.id === firstPortId);
@@ -351,12 +484,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const source = forward ? first : second, target = forward ? second : first;
     if (s.edges.some(edge => edge.sourceNodeId === sourceNodeId && edge.sourcePortId === sourcePortId && edge.targetNodeId === targetNodeId && edge.targetPortId === targetPortId)) return s;
     const usesBidirectionalPort = (edge: Edge) => (source.side === 'bidirectional' && ((edge.sourceNodeId === sourceNodeId && edge.sourcePortId === sourcePortId) || (edge.targetNodeId === sourceNodeId && edge.targetPortId === sourcePortId))) || (target.side === 'bidirectional' && ((edge.sourceNodeId === targetNodeId && edge.sourcePortId === targetPortId) || (edge.targetNodeId === targetNodeId && edge.targetPortId === targetPortId)));
-    return { ...withHistory(s), edges: [...s.edges.filter(edge => (edge.targetNodeId !== targetNodeId || edge.targetPortId !== targetPortId) && !usesBidirectionalPort(edge)), { id: nanoid(8), sourceNodeId, sourcePortId, targetNodeId, targetPortId }], geometryRevision: s.geometryRevision + 1 };
+    const edges = [...s.edges.filter(edge => (edge.targetNodeId !== targetNodeId || edge.targetPortId !== targetPortId) && !usesBidirectionalPort(edge)), { id: nanoid(8), sourceNodeId, sourcePortId, targetNodeId, targetPortId }];
+    return { ...withHistory(s), edges, ...edgeSelection(s.selectedEdgeIds, edges), geometryRevision: s.geometryRevision + 1 };
   }),
-  setEdgeWaypoints: (id, waypoints) => set(s => {
+  setEdgeWaypoints: (id, waypoints, snap = true) => set(s => {
     const edge = s.edges.find(item => item.id === id);
-    if (!edge) return s;
-    const next = waypoints.filter(point => Number.isFinite(point.x) && Number.isFinite(point.y)).map(snapXY);
+    if (!edge || waypoints.length > 256) return s;
+    // The cable editor snaps moved pins itself; untouched off-grid corners must stay exact.
+    const next = waypoints.filter(point => Number.isFinite(point.x) && Number.isFinite(point.y)).map(point => snap ? snapXY(point) : { x: point.x, y: point.y });
     if (JSON.stringify(edge.waypoints ?? []) === JSON.stringify(next)) return s;
     return { ...withHistory(s), edges: s.edges.map(item => item.id === id ? { ...item, waypoints: next } : item), geometryRevision: s.geometryRevision + 1 };
   }),
@@ -364,17 +499,32 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const edge = s.edges.find(item => item.id === id);
     return edge?.waypoints ? { ...withHistory(s), edges: s.edges.map(item => item.id === id ? { ...item, waypoints: undefined } : item), geometryRevision: s.geometryRevision + 1 } : s;
   }),
-  deleteEdge: id => set(s => s.edges.some(edge => edge.id === id) ? ({ ...withHistory(s), edges: s.edges.filter(e => e.id !== id), selectedEdgeId: null, geometryRevision: s.geometryRevision + 1 }) : s),
+  reconnectEdges: (ids, end, nodeId, portId) => {
+    const s = get(), result = reconnectCables(s.nodes, s.edges, ids, end, nodeId, portId);
+    if (typeof result === 'string') return result;
+    if (result.every((edge, i) => edge.sourceNodeId === s.edges[i].sourceNodeId && edge.sourcePortId === s.edges[i].sourcePortId
+      && edge.targetNodeId === s.edges[i].targetNodeId && edge.targetPortId === s.edges[i].targetPortId)) return;
+    set({ ...withHistory(s), edges: result, geometryRevision: s.geometryRevision + 1 });
+  },
+  deleteEdge: id => get().deleteEdges([id]),
+  deleteEdges: ids => set(s => {
+    const removing = new Set(ids), edges = s.edges.filter(edge => !removing.has(edge.id));
+    return edges.length === s.edges.length ? s : { ...withHistory(s), edges, selectedEdgeId: null, selectedEdgeIds: [], geometryRevision: s.geometryRevision + 1 };
+  }),
   setViewport: viewport => set({ viewport }),
   selectNode: (id, additive = false) => set(s => {
-    if (!id) return { selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [] };
-    if (!additive) return { selectedNodeId: id, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [id] };
+    if (!id) return { selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [] };
+    if (!additive) return { selectedNodeId: id, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [id] };
     const selectedNodeIds = s.selectedNodeIds.includes(id) ? s.selectedNodeIds.filter(nodeId => nodeId !== id) : [...s.selectedNodeIds, id];
-    return { selectedNodeId: selectedNodeIds.length === 1 ? selectedNodeIds[0] : null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds };
+    return { selectedNodeId: selectedNodeIds.length === 1 ? selectedNodeIds[0] : null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds };
   }),
-  selectEdge: id => set({ selectedEdgeId: id, selectedNodeId: null, selectedVlanId: null, selectedNodeIds: [] }),
-  selectVlan: id => set(s => id && !s.vlans.some(vlan => vlan.id === id) ? s : { selectedVlanId: id, selectedNodeId: null, selectedEdgeId: null, selectedNodeIds: [] }),
-  selectAll: () => set(s => ({ selectedNodeIds: s.nodes.map(n => n.id), selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null })),
+  selectEdge: (id, additive = false) => {
+    const ids = get().selectedEdgeIds;
+    get().selectEdges(!id ? [] : !additive ? [id] : ids.includes(id) ? ids.filter(edgeId => edgeId !== id) : [...ids, id]);
+  },
+  selectEdges: ids => set(s => ({ ...edgeSelection(ids, s.edges), selectedNodeId: null, selectedVlanId: null, selectedNodeIds: [] })),
+  selectVlan: id => set(s => id && !s.vlans.some(vlan => vlan.id === id) ? s : { selectedVlanId: id, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedNodeIds: [] }),
+  selectAll: () => set(s => ({ selectedNodeIds: s.nodes.map(n => n.id), selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null })),
   setDraggingNode: draggingNodeId => set({ draggingNodeId }),
   moveNodeTransient: (id, position) => set(s => {
     const snapped = snapXY(position), current = s.nodes.find(node => node.id === id);
@@ -454,18 +604,19 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   }),
   autoAlign: () => set(s => {
     const nodes = alignNodesForCables(s.nodes, s.edges, s.spaces).map(node => ({ ...node, position: snapXY(node.position) }));
-    const changed = nodes.some((node, i) => !samePosition(node.position, s.nodes[i].position));
+    const previous = new Map(s.nodes.map(node => [node.id, node]));
+    const changed = nodes.some(node => !samePosition(node.position, previous.get(node.id)!.position));
     return changed
-      ? { ...withHistory(s), nodes, selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [], geometryRevision: s.geometryRevision + 1 }
-      : { selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [] };
+      ? { ...withHistory(s), nodes, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], geometryRevision: s.geometryRevision + 1 }
+      : { selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [] };
   }),
   undo: () => set(s => {
     const prev = s.past.at(-1);
-    return prev ? { ...prev, past: s.past.slice(0, -1), future: [snap(s), ...s.future], transaction: null, selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [], geometryRevision: s.geometryRevision + Number(geometryChanged(s, prev)) } : s;
+    return prev ? { ...prev, past: s.past.slice(0, -1), future: [snap(s), ...s.future], transaction: null, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], geometryRevision: s.geometryRevision + Number(geometryChanged(s, prev)) } : s;
   }),
   redo: () => set(s => {
     const next = s.future[0];
-    return next ? { ...next, past: [...s.past, snap(s)].slice(-50), future: s.future.slice(1), transaction: null, selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [], geometryRevision: s.geometryRevision + Number(geometryChanged(s, next)) } : s;
+    return next ? { ...next, past: [...s.past, snap(s)].slice(-50), future: s.future.slice(1), transaction: null, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], geometryRevision: s.geometryRevision + Number(geometryChanged(s, next)) } : s;
   }),
   loadFromStorage: () => {
     try {
@@ -475,14 +626,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const data = normalizeCanvasData(parsed, get().viewport);
       if (!data) return;
       const spaces = data.spaces.length ? data.spaces : [{ name: 'TV set', color: '#c7d2fe' }, { name: 'Control room', color: '#bbf7d0' }];
-      set(s => ({ nodes: data.nodes.map(n => ({ ...n, position: snapXY(n.position), ports: n.ports.flatMap(p => expandLabels([p.label]).map((label, i) => ({ ...p, id: i ? nanoid(8) : p.id, label, signalType: p.signalType ?? templateSignal(label) }))) })), edges: data.edges, viewport: data.viewport, spaces, vlans: data.vlans, selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
+      set(s => ({ nodes: data.nodes.map(n => ({ ...n, position: snapXY(n.position), ports: n.ports.flatMap(p => expandLabels([p.label]).map((label, i) => ({ ...p, id: i ? nanoid(8) : p.id, label, signalType: p.signalType ?? templateSignal(label) }))) })), edges: data.edges, viewport: data.viewport, spaces, vlans: data.vlans, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
     } catch { /* Ignore corrupt or unavailable browser storage. */ }
   },
   loadShared: input => {
     const data = normalizeCanvasData(input, get().viewport);
     if (!data) return;
     const nodes = data.nodes.map(node => ({ ...node, position: snapXY(node.position) }));
-    set(s => ({ nodes, edges: data.edges, spaces: data.spaces, vlans: data.vlans, viewport: data.viewport, selectedNodeId: null, selectedEdgeId: null, selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
+    set(s => ({ nodes, edges: data.edges, spaces: data.spaces, vlans: data.vlans, viewport: data.viewport, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
   },
   saveToStorage: () => {
     try {

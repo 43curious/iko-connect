@@ -292,6 +292,21 @@ describe('ConnectCAD orthogonal routing', () => {
     expect(routes.every(route => !route.points.some(point => point.x === crossing.x && point.y === crossing.y))).toBe(true);
   });
 
+  it('keeps an adaptive third ordering only when it improves congested routing', () => {
+    const edges = [
+      { id: 'a-loop', source: { x: 0, y: 0 }, target: { x: 0, y: 0 }, sourceNodeId: 'a', targetNodeId: 'b', sourceSide: 'east' as const, targetSide: 'east' as const,
+        waypoints: [{ x: 32, y: -40 }, { x: -40, y: -40 }, { x: -40, y: 40 }, { x: 32, y: 40 }] },
+      { id: 'b-exit', source: { x: 0, y: 8 }, target: { x: 100, y: 8 }, sourceNodeId: 'c', targetNodeId: 'd', sourceSide: 'west' as const, targetSide: 'west' as const },
+      { id: 'c-independent', source: { x: 0, y: 300 }, target: { x: 200, y: 300 }, sourceNodeId: 'e', targetNodeId: 'f' },
+    ];
+    const two = routeEdges(edges, [], { ripUpIterations: 2 });
+    const adaptive = routeEdges(edges, []);
+    const score = (routes: typeof adaptive) => [routes.filter(route => route.status === 'unroutable').length, routes.reduce((sum, route) => sum + route.crossings.length, 0)];
+    expect(score(adaptive)[0]).toBeLessThanOrEqual(score(two)[0]);
+    if (score(adaptive)[0] === score(two)[0]) expect(score(adaptive)[1]).toBeLessThanOrEqual(score(two)[1]);
+    expect(routeEdges(edges, [])).toEqual(adaptive);
+  });
+
   it('never turns on another cable', () => {
     const trunk = {
       id: 'a-trunk', source: { x: 100, y: -100 }, target: { x: 100, y: 200 }, sourceNodeId: 'top', targetNodeId: 'bottom',

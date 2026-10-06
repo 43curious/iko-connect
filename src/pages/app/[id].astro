@@ -14,12 +14,12 @@ const cloudProject = { id: project.id, title: project.title, document: project.d
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="generator" content={Astro.generator} />
-    <meta name="theme-color" content="#f8fafc" />
+    <meta name="theme-color" content="#ffffff" />
     <meta name="robots" content="noindex,nofollow" />
     <link rel="icon" href={`${import.meta.env.BASE_URL}favicon.svg`} type="image/svg+xml" />
     <title>{project.title} — Iko Connect</title>
   </head>
   <body>
-    <Canvas project={cloudProject} client:only="react" />
+    <Canvas project={cloudProject} client:only="react"><div class="editor-loading" slot="fallback" role="status">Loading editor…</div></Canvas>
   </body>
 </html>

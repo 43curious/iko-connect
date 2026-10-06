@@ -1,6 +1,7 @@
 ---
-import { createSession, createUser, isSameOrigin } from '../server/auth';
+import { allowAuthAttempt, createSession, createUser, isSameOrigin } from '../server/auth';
 import '../styles/account.css';
+import { buttonVariants } from '../components/ui/button';
 
 let error = '';
 const requestedNext = Astro.url.searchParams.get('next') ?? '/app/';
@@ -14,8 +15,12 @@ if (Astro.request.method === 'POST') {
   const submittedNext = String(form.get('next') ?? '/app/');
   const safeNext = submittedNext.startsWith('/app/') || submittedNext === '/app' ? submittedNext : '/app/';
   if (!isSameOrigin(Astro.request)) error = 'The request could not be verified. Please try again.';
-  else if (password !== confirmation) error = 'Passwords do not match.';
   else {
+    const retryAfter = allowAuthAttempt(Astro.clientAddress);
+    if (retryAfter) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retryAfter) } });
+  }
+  if (!error && password !== confirmation) error = 'Passwords do not match.';
+  else if (!error) {
     const result = await createUser({ email, displayName, password });
     if ('user' in result) { createSession(result.user.id, Astro.cookies); return Astro.redirect(safeNext, 303); }
     error = result.error;
@@ -34,17 +39,17 @@ if (Astro.request.method === 'POST') {
   </head>
   <body>
     <main class="auth-shell">
-      <a class="auth-brand" href="/"><span class="auth-mark"><i></i><i></i><i></i></span>Iko Connect</a>
+      <a class="ui-brand" href="/"><span class="ui-mark" aria-hidden="true"><i></i><i></i><i></i></span>Iko Connect</a>
       <section class="auth-card register-card">
-        <header><span class="auth-icon" aria-hidden="true">＋</span><p>Your workspace</p><h1>Create your account.</h1><span>Keep each diagram in its own project and return from any signed-in session.</span></header>
+        <header><h1>Create an account</h1><p>A private workspace for your system diagrams.</p></header>
         {error && <div class="auth-error" role="alert">{error}</div>}
         <form method="post">
           <input type="hidden" name="next" value={nextPath} />
-          <label>Name<input name="displayName" value={displayName} autocomplete="name" minlength="2" maxlength="80" required autofocus /></label>
-          <label>Email address<input type="email" name="email" value={email} autocomplete="email" maxlength="254" required /></label>
-          <label>Password<input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required /><small>Use at least 12 characters.</small></label>
-          <label>Confirm password<input type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="256" required /></label>
-          <button type="submit">Create account <span aria-hidden="true">→</span></button>
+          <label>Name<input class="form-input" name="displayName" value={displayName} autocomplete="name" minlength="2" maxlength="80" required autofocus /></label>
+          <label>Email address<input class="form-input" type="email" name="email" value={email} autocomplete="email" maxlength="254" required /></label>
+          <label>Password<input class="form-input" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required /><small>Use at least 12 characters.</small></label>
+          <label>Confirm password<input class="form-input" type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="256" required /></label>
+          <button data-slot="button" class={buttonVariants()} type="submit">Create account</button>
         </form>
         <footer>Already have an account? <a href={`/login/?next=${encodeURIComponent(nextPath)}`}>Sign in</a></footer>
       </section>

@@ -46,6 +46,24 @@ describe('canvas document normalization', () => {
     expect(data.nodes[0].ports[0].signalType).toBe('ethernet');
   });
 
+  it('round-trips supported layouts and identifies legacy patches without changing connected capabilities', () => {
+    const edges = [
+      { id: 'one', sourceNodeId: source.id, sourcePortId: 'out', targetNodeId: target.id, targetPortId: 'in' },
+      { id: 'two', sourceNodeId: source.id, sourcePortId: 'out', targetNodeId: 'second', targetPortId: 'in' },
+    ];
+    const legacy = { ...source, catalogId: 'audio-patchbay-48' };
+    const data = normalizeCanvasData({ nodes: [legacy, target, { ...target, id: 'second' }], edges })!;
+    expect(data.nodes[0].layout).toBe('patchbay');
+    expect(data.nodes[0].ports).toEqual(source.ports);
+    expect(data.edges).toEqual(edges.map(edge => ({ ...edge, waypoints: undefined })));
+    const reloaded = normalizeCanvasData(JSON.parse(JSON.stringify(canvasDataFromState(data))))!;
+    expect(reloaded.nodes[0].layout).toBe('patchbay');
+    expect(reloaded.nodes[0].ports).toEqual(source.ports);
+    expect(normalizeCanvasData({ nodes: [{ ...source, category: 'Patch Bays' }], edges: [] })?.nodes[0].layout).toBe('patchbay');
+    expect(normalizeCanvasData({ nodes: [{ ...source, layout: 'unknown' }], edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [{ ...source, layout: 'ethernet-switch' }], edges: [] })?.nodes[0].layout).toBe('ethernet-switch');
+  });
+
   it('uses a safe viewport fallback and round-trips valid state', () => {
     const fallback = { x: 5, y: 6, zoom: 2 };
     const data = normalizeCanvasData({ nodes: [source], edges: [], spaces: [], viewport: { x: 0, y: 0, zoom: 0 } }, fallback)!;
@@ -55,6 +73,12 @@ describe('canvas document normalization', () => {
 
   it('rejects malformed documents and creates deterministic unique space names', () => {
     expect(normalizeCanvasData({ nodes: 'invalid', edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [source, { ...source }], edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [{ ...source, ports: [source.ports[0], { ...source.ports[0] }] }], edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [{ ...source, ports: [{ ...source.ports[0], side: 'diagonal' }] }], edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [{ ...source, notes: { object: true } }], edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [{ ...source, position: { x: Infinity, y: 0 } }], edges: [] })).toBeNull();
+    expect(normalizeCanvasData({ nodes: [source], edges: [{ id: 'invalid', sourceNodeId: 'source', sourcePortId: 'out', targetNodeId: 'source', targetPortId: 'out', waypoints: 'not-points' }] })).toBeNull();
     const used = new Set(['Room', 'Room-1']);
     expect(uniqueSpaceName('Room', used)).toBe('Room-2');
   });

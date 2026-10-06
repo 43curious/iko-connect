@@ -1,5 +1,5 @@
 import type { Node } from '../../types/graph';
-import type { EdgeRouteInput, RoutedEdge } from './geometry';
+import type { EdgeRouteInput, RoutedEdge, RoutingStats } from './geometry';
 
 export type WorkerRouteOptions = {
   portMargin: number;
@@ -23,6 +23,7 @@ export type RoutingWorkerTelemetry = {
   sceneBuildMs: number;
   routingMs: number;
   workerTotalMs: number;
+  routeStats: RoutingStats;
 };
 
 export type RoutingWorkerResponse = {

@@ -38,7 +38,7 @@ export type NodeTemplate = {
   defaultInputs: string[];
   defaultOutputs: string[];
   defaultBidirectional?: string[];
-  layout?: 'ethernet-switch';
+  layout?: 'ethernet-switch' | 'patchbay';
 };
 
 const t = (id: string, label: string, category: string, icon: string, defaultInputs: string[], defaultOutputs: string[], defaultBidirectional: string[] = [], layout?: NodeTemplate['layout']): NodeTemplate =>
@@ -69,14 +69,19 @@ export const NODE_TYPES: NodeTemplate[] = [
   t('riedel-artist', 'Riedel Artist', 'Intercom / Comms', '🎧', ['PORT 1-32', 'DANTE IN'], ['PORT 1-32', 'DANTE OUT']),
   t('hollyland-syscom', 'Hollyland Syscom', 'Intercom / Comms', '🎧', ['BNC IN 1-4', 'XLR IN'], ['BNC OUT 1-4', 'XLR OUT']),
   t('generic-intercom', 'Generic Intercom Matrix', 'Intercom / Comms', '🎧', ['PORT 1-16'], ['PORT 1-16']),
-  t('audio-patchbay-48', 'Audio Patchbay 48pt', 'Patch Bays', '🔌', ['IN 1-48'], ['OUT 1-48']),
-  t('video-patchbay-32', 'Video Patchbay 32pt', 'Patch Bays', '🔌', ['SDI IN 1-32'], ['SDI OUT 1-32']),
+  t('audio-patchbay-48', 'Audio Patchbay 48pt', 'Patch Bays', '🔌', ['IN 1-48'], ['OUT 1-48'], [], 'patchbay'),
+  t('video-patchbay-32', 'Video Patchbay 32pt', 'Patch Bays', '🔌', ['SDI IN 1-32'], ['SDI OUT 1-32'], [], 'patchbay'),
   t('hyperdeck-studio', 'HyperDeck Studio', 'Playback / Recording', '⏺️', ['SDI IN', 'HDMI IN', 'AES IN'], ['SDI OUT', 'HDMI OUT', 'AES OUT']),
   t('pro-tools-hdx', 'Pro Tools|HDX', 'Playback / Recording', '⏺️', ['TDM IN 1-32', 'DANTE IN', 'MADI IN'], ['TDM OUT 1-32', 'DANTE OUT', 'MADI OUT']),
   t('adam-t7v', 'ADAM T7V (x1)', 'Monitoring', '🔊', ['XLR IN', 'RCA IN'], []),
   t('monitor-controller', 'Monitor Controller', 'Monitoring', '🔊', ['IN 1-4 STEREO', 'HEADPHONE IN'], ['SPEAKER OUT A/B/C', 'PHONES 1-2']),
   t('genelec-8040', 'Genelec 8040', 'Monitoring', '🔊', ['XLR IN'], []),
 ];
+
+export const recognizedLayout = (layout: unknown, category?: string, catalogId?: string): NodeTemplate['layout'] =>
+  layout === 'patchbay' || layout === 'ethernet-switch' ? layout : layout == null
+    ? catalogId === 'ethernet-switch' ? 'ethernet-switch' : category === 'Patch Bays' || catalogId === 'audio-patchbay-48' || catalogId === 'video-patchbay-32' ? 'patchbay' : undefined
+    : undefined;
 
 export const templateSignal = (label: string): SignalType => {
   const s = label.toLowerCase();

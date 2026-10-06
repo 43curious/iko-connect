@@ -1,5 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { historyShortcut, shouldStartCanvasPan } from './canvasInteractions';
+import { componentFocusViewport, historyShortcut, shouldStartCanvasPan } from './canvasInteractions';
+
+describe('component focus', () => {
+  const area = { x: 24, y: 24, w: 960, h: 800 };
+
+  it('zooms a selected component to readable size in the open area left of the sidebar', () => {
+    const component = { x: 1800, y: -400, w: 216, h: 240 };
+    const viewport = componentFocusViewport(component, area);
+    expect(viewport.zoom).toBe(2);
+    expect((component.x + component.w / 2) * viewport.zoom + viewport.x).toBe(area.x + area.w / 2);
+    expect((component.y + component.h / 2) * viewport.zoom + viewport.y).toBe(area.y + area.h / 2);
+  });
+
+  it.each([{ w: 216, h: 2400 }, { w: 2400, h: 120 }])('keeps large components fully visible with surrounding space: %o', size => {
+    const component = { x: -1200, y: 1600, ...size };
+    const viewport = componentFocusViewport(component, area);
+    const left = component.x * viewport.zoom + viewport.x, top = component.y * viewport.zoom + viewport.y;
+    expect(left).toBeGreaterThan(area.x);
+    expect(top).toBeGreaterThan(area.y);
+    expect(left + component.w * viewport.zoom).toBeLessThan(area.x + area.w);
+    expect(top + component.h * viewport.zoom).toBeLessThan(area.y + area.h);
+  });
+});
 
 describe('canvas pan gestures', () => {
   it('allows middle-button panning over blank areas and SVG groups', () => {
