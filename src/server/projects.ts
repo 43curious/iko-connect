@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import database from './db';
 import { normalizeCanvasData } from '../store/canvasDocument';
 import type { CanvasData } from '../store/canvasDocument';
+import { migrateDocument } from '../store/documentMigrations';
 
 export const MAX_PROJECT_BYTES = 2 * 1024 * 1024;
 export const MAX_PROJECTS_PER_USER = 200;
@@ -10,7 +11,7 @@ export const MAX_PROJECT_TITLE = 120;
 export type ProjectSummary = { id: string; title: string; revision: number; byteSize: number; createdAt: number; updatedAt: number };
 export type ProjectRecord = ProjectSummary & { document: CanvasData };
 
-type ProjectRow = { id: string; title: string; document: string; revision: number; byte_size: number; created_at: number; updated_at: number };
+type ProjectRow = { id: string; title: string; document: string; schema_version: number; revision: number; byte_size: number; created_at: number; updated_at: number };
 
 export const emptyCanvas = (): CanvasData => ({ nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 }, spaces: [], vlans: [] });
 export const projectByteSize = (document: CanvasData) => Buffer.byteLength(JSON.stringify(document), 'utf8');
@@ -20,10 +21,10 @@ const summary = (row: ProjectRow): ProjectSummary => ({ id: row.id, title: row.t
 export const listProjects = (userId: string): ProjectSummary[] => (database.prepare('SELECT id, title, revision, byte_size, created_at, updated_at FROM projects WHERE user_id = ? ORDER BY updated_at DESC').all(userId) as ProjectRow[]).map(summary);
 
 export const getProject = (userId: string, id: string): ProjectRecord | null => {
-  const row = database.prepare('SELECT id, title, document, revision, byte_size, created_at, updated_at FROM projects WHERE id = ? AND user_id = ?').get(id, userId) as ProjectRow | undefined;
+  const row = database.prepare('SELECT id, title, document, schema_version, revision, byte_size, created_at, updated_at FROM projects WHERE id = ? AND user_id = ?').get(id, userId) as ProjectRow | undefined;
   if (!row) return null;
   try {
-    const document = normalizeCanvasData(JSON.parse(row.document));
+    const document = migrateDocument(JSON.parse(row.document), row.schema_version);
     return document ? { ...summary(row), document } : null;
   } catch { return null; }
 };
@@ -57,7 +58,7 @@ export const saveProject = (userId: string, id: string, input: unknown, revision
   const text = JSON.stringify(document), byteSize = Buffer.byteLength(text, 'utf8');
   if (byteSize > MAX_PROJECT_BYTES) return { status: 413, error: 'Project exceeds the 2 MiB storage limit.' } as const;
   const now = Date.now();
-  const result = database.prepare('UPDATE projects SET document = ?, byte_size = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND user_id = ? AND revision = ?')
+  const result = database.prepare('UPDATE projects SET document = ?, schema_version = 1, byte_size = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND user_id = ? AND revision = ?')
     .run(text, byteSize, now, id, userId, Number(revision));
   if (result.changes) return { status: 200, revision: Number(revision) + 1, byteSize, updatedAt: now } as const;
   const exists = database.prepare('SELECT revision FROM projects WHERE id = ? AND user_id = ?').get(id, userId) as { revision: number } | undefined;

@@ -73,31 +73,42 @@ export const CATEGORY_SECTIONS: Record<string, string> = {
 
 export const defaultCategoryCatalog = (): CategoryCatalog => ({ sections: [...new Set([...Object.values(CATEGORY_SECTIONS), 'Other'])], assignments: { ...CATEGORY_SECTIONS }, categoryOrder: Object.keys(CATEGORY_SECTIONS), deletedCategories: [] });
 
-const array = <T>(key: string): T[] => {
-  try { const value = JSON.parse(localStorage.getItem(key) ?? '[]'); return Array.isArray(value) ? value : []; } catch { return []; }
+export const libraryAccount = () => typeof document === 'undefined' ? '' : document.querySelector<HTMLMetaElement>('meta[name="iko-account"]')?.content ?? '';
+export const libraryKey = (key: string) => libraryAccount() ? `${key}:${libraryAccount()}` : key;
+const memory = new Map<string, {presets: LibraryPreset[]; hidden: string[]; categories: CategoryCatalog}>();
+let persistAccount: (() => void) | undefined;
+export const registerLibraryPersistence = (persist: () => void) => { persistAccount = persist; };
+const array = <T>(key: string, legacy = false): T[] => {
+ try { const value = JSON.parse(localStorage.getItem(legacy ? key : libraryKey(key)) ?? '[]'); return Array.isArray(value) ? value : []; } catch { return []; }
 };
-
-export const loadLibrary = () => {
-  const presets = array<LibraryPreset>(COMPONENTS_KEY).map(normalizePreset);
-  const hidden = array<string>(HIDDEN_KEY);
-  let categories = defaultCategoryCatalog();
-  try {
-    const stored = JSON.parse(localStorage.getItem(CATEGORY_KEY) ?? 'null') as Partial<CategoryCatalog> | null;
-    if (stored && Array.isArray(stored.sections) && stored.assignments) categories = {
-      sections: [...new Set([...categories.sections, ...stored.sections])],
-      assignments: { ...categories.assignments, ...stored.assignments },
-      categoryOrder: [...new Set([...(stored.categoryOrder ?? []), ...categories.categoryOrder, ...Object.keys(stored.assignments)])],
-      deletedCategories: stored.deletedCategories ?? [],
-    };
-  } catch { /* Keep defaults. */ }
-  return { presets, hidden, categories };
+export const loadLibrary = (legacy = false) => {
+ if (!legacy && libraryAccount() && memory.has(libraryAccount())) return memory.get(libraryAccount())!;
+ const presets = array<LibraryPreset>(COMPONENTS_KEY, legacy).map(normalizePreset), hidden = array<string>(HIDDEN_KEY, legacy);
+ let categories = defaultCategoryCatalog();
+ try {
+  const stored = JSON.parse(localStorage.getItem(legacy ? CATEGORY_KEY : libraryKey(CATEGORY_KEY)) ?? 'null') as Partial<CategoryCatalog> | null;
+  if (stored && Array.isArray(stored.sections) && stored.assignments) categories = {
+   sections: [...new Set([...categories.sections, ...stored.sections])], assignments: {...categories.assignments, ...stored.assignments},
+   categoryOrder: [...new Set([...(stored.categoryOrder ?? []), ...categories.categoryOrder, ...Object.keys(stored.assignments)])], deletedCategories: stored.deletedCategories ?? [],
+  };
+ } catch { /* Keep defaults. */ }
+ return {presets, hidden, categories};
 };
-
+export const writeLibraryCache = (library: ReturnType<typeof loadLibrary>) => {
+ if (libraryAccount()) memory.set(libraryAccount(), library);
+ try {
+  localStorage.setItem(libraryKey(COMPONENTS_KEY), JSON.stringify(library.presets.map(normalizePreset)));
+  localStorage.setItem(libraryKey(HIDDEN_KEY), JSON.stringify(library.hidden));
+  localStorage.setItem(libraryKey(CATEGORY_KEY), JSON.stringify(library.categories));
+  return true;
+ } catch { return false; }
+};
 export const saveLibrary = (presets: LibraryPreset[], hidden: string[], categories: CategoryCatalog) => {
-  localStorage.setItem(COMPONENTS_KEY, JSON.stringify(presets.map(normalizePreset)));
-  localStorage.setItem(HIDDEN_KEY, JSON.stringify(hidden));
-  localStorage.setItem(CATEGORY_KEY, JSON.stringify(categories));
-  window.dispatchEvent(new Event('audiopatch-components-changed'));
+ const library = {presets, hidden, categories};
+ if (JSON.stringify(library) === JSON.stringify(loadLibrary())) return;
+ writeLibraryCache(library);
+ persistAccount?.();
+ window.dispatchEvent(new Event('audiopatch-components-changed'));
 };
 
 export const allLibraryCategories = (presets: LibraryPreset[]) => [...new Set([...NODE_TYPES.map(node => node.category), ...presets.map(preset => preset.category), 'Custom', 'Other'])].sort();

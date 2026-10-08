@@ -1,0 +1,35 @@
+services:
+  app:
+    build: .
+    image: iko-connect:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4321:4321"
+    environment:
+      IKO_DATABASE_PATH: /data/iko-connect.sqlite
+      IKO_MONITOR_TOKEN: ${IKO_MONITOR_TOKEN:-}
+    volumes:
+      - database:/data
+  backups:
+    image: iko-connect:local
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    command: ["node", "scripts/backup-scheduler.mjs"]
+    environment:
+      IKO_DATABASE_PATH: /data/iko-connect.sqlite
+      IKO_BACKUP_DIR: /backups
+      IKO_BACKUP_INTERVAL_HOURS: "24"
+      IKO_BACKUP_RETENTION: "14"
+    volumes:
+      - database:/data:ro
+      - backups:/backups
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('node:fs');try{const t=Number(fs.readFileSync('/backups/.last-success','utf8'));process.exit(Date.now()-t<26*3600000?0:1)}catch{process.exit(1)}"]
+      interval: 1m
+      timeout: 5s
+      start_period: 2m
+volumes:
+  database:
+  backups:

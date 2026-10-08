@@ -6,12 +6,12 @@ import '../../styles/global.css';
 const session = Astro.locals.session!;
 const project = getProject(session.user.id, Astro.params.id ?? '');
 if (!project) return new Response('Project not found', { status: 404 });
-const cloudProject = { id: project.id, title: project.title, document: project.document, revision: project.revision, csrfToken: session.csrfToken };
+const cloudProject = { id: project.id, title: project.title, document: project.document, revision: project.revision, csrfToken: session.csrfToken, disableCulling: process.env.IKO_DISABLE_CULLING === 'true' };
 ---
 
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
+    <meta charset="utf-8" /><meta name="iko-account" content={session.user.id} /><meta name="iko-csrf" content={session.csrfToken} />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="generator" content={Astro.generator} />
     <meta name="theme-color" content="#ffffff" />

@@ -12,7 +12,7 @@ const initials = session.user.displayName.split(/\s+/).map(part => part[0]).join
 ---
 <!doctype html>
 <html lang="en">
-  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex,nofollow" /><meta name="theme-color" content="#ffffff" /><link rel="icon" href={`${import.meta.env.BASE_URL}favicon.svg`} type="image/svg+xml" /><title>{title} — Iko Connect</title></head>
+  <head><meta charset="utf-8" /><meta name="iko-account" content={session.user.id} /><meta name="iko-csrf" content={session.csrfToken} /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex,nofollow" /><meta name="theme-color" content="#ffffff" /><link rel="icon" href={`${import.meta.env.BASE_URL}favicon.svg`} type="image/svg+xml" /><title>{title} — Iko Connect</title></head>
   <body>
     <a class="skip-link" href={`#${mainId}`}>Skip to content</a>
     <header class="dashboard-header">

@@ -1,3 +1,5 @@
+import { initializeAccountLibrary, hasLegacyLibrary, importBrowserLibrary } from './accountLibrary';
+import LibrarySyncStatus from './LibrarySyncStatus';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, X, Library, SlidersHorizontal } from 'lucide-react';
 import { NODE_TYPES } from '../../nodes/NodeTypes';
@@ -26,7 +28,7 @@ export default function LibraryManager() {
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const [newSection, setNewSection] = useState(''), [newCategory, setNewCategory] = useState('');
 
-  useEffect(() => { const library = loadLibrary(); setPresets(library.presets); setHidden(library.hidden); setCatalog(library.categories); setLoaded(true); }, []);
+  useEffect(() => { let active = true; const load = () => { if (!active) return; const library = loadLibrary(); setPresets(library.presets); setHidden(library.hidden); setCatalog(library.categories); setLoaded(true); }; void initializeAccountLibrary().then(load); window.addEventListener('audiopatch-components-changed', load); return () => { active = false; window.removeEventListener('audiopatch-components-changed', load); }; }, []);
   useEffect(() => { if (loaded) saveLibrary(presets, hidden, catalog); }, [loaded, presets, hidden, catalog]);
 
   const categories = [...new Set([...allLibraryCategories(presets), ...Object.keys(catalog.assignments)])].filter(category => !catalog.deletedCategories.includes(category)).sort();
@@ -76,7 +78,7 @@ export default function LibraryManager() {
         <Card className="category-sidebar organization-page"><header><h2>Organize your library</h2><p>Group categories into sections so equipment is easier to find.</p></header><div className="organization-adds"><div className="manager-add"><Input aria-label="New section" placeholder="New section" value={newSection} onChange={event => setNewSection(event.target.value)} /><Button variant="outline" onClick={addSection}>Add</Button></div><div className="manager-add"><Input aria-label="New category" placeholder="New category" value={newCategory} onChange={event => setNewCategory(event.target.value)} /><Button variant="outline" onClick={addCategory}>Add</Button></div></div><div className="category-map">{catalog.sections.map(section => <section key={section}><h3>{section}</h3>{categories.filter(category => (catalog.assignments[category] ?? 'Other') === section).map(category => <div key={category}><span>{category}</span><NativeSelect aria-label={`${category} section`} value={section} onChange={event => setCatalog(current => ({ ...current, assignments: { ...current.assignments, [category]: event.target.value } }))}>{catalog.sections.map(option => <option key={option}>{option}</option>)}</NativeSelect><Button variant="ghost" size="icon-sm" aria-label={`Delete ${category}`} disabled={category === 'Other'} onClick={() => deleteCategory(category)}><X /></Button></div>)}</section>)}</div></Card>
       </TabsContent>
     </Tabs>
-    <p className="library-storage-note">Library changes are saved in this browser and apply to newly inserted components. Existing diagrams are not changed.</p>
+    <LibrarySyncStatus />{loaded && hasLegacyLibrary() && <Button variant="outline" onClick={() => void importBrowserLibrary().catch(() => alert("Unable to import this browser library. Export your library and try again."))}>Import browser library</Button>}
     <Dialog open={editing !== null} onOpenChange={open => { if (!open) setEditing(null); }}>
       {editing && <DialogContent aria-modal="true" className="preset-editor" onCloseAutoFocus={event => { event.preventDefault(); if (returnFocus.current?.isConnected) returnFocus.current.focus(); else document.querySelector<HTMLButtonElement>('[data-new-preset]')?.focus(); }}>
         <DialogHeader><DialogTitle>{editing.label || 'New preset'}</DialogTitle><DialogDescription>{editing.templateId ? 'Edit this built-in component for future insertions. Existing diagrams stay unchanged.' : 'Define the component and the ports it needs.'}</DialogDescription></DialogHeader>

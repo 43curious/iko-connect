@@ -1,3 +1,4 @@
+import { initializeAccountLibrary } from '../library/accountLibrary';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { NODE_TYPES, SIGNAL_TYPES, templateSignal } from '../../nodes/NodeTypes';
@@ -23,7 +24,7 @@ const specsUrl = (label: string, value?: string) => {
   return `https://duckduckgo.com/?q=${encodeURIComponent(`${label} technical specifications manual PDF`)}`;
 };
 
-export default function FloatingToolbar({ svgRef, onOpenCanvas, onAutoAlign, projectId }: { svgRef: React.RefObject<SVGSVGElement | null>; onOpenCanvas: (document: CanvasDocument, merge?: boolean) => void; onAutoAlign: () => void; projectId?: string }) {
+export default function FloatingToolbar({ exportSnapshot, svgRef, onOpenCanvas, onAutoAlign, projectId }: { exportSnapshot: () => SVGSVGElement | undefined; svgRef: React.RefObject<SVGSVGElement | null>; onOpenCanvas: (document: CanvasDocument, merge?: boolean) => void; onAutoAlign: () => void; projectId?: string }) {
   const fileInput = useRef<HTMLInputElement>(null), fileMode = useRef<'open' | 'import'>('open');
   const [q, setQ] = useState(''), [exportPassword, setExportPassword] = useState(''), [notice, setNotice] = useState('');
   const [open, setOpen] = useState(true), [tab, setTab] = useState('library'), [projectTab, setProjectTab] = useState('general');
@@ -51,7 +52,7 @@ export default function FloatingToolbar({ svgRef, onOpenCanvas, onAutoAlign, pro
 
   useEffect(() => {
     const load = () => { const library = loadLibrary(); setSaved(library.presets); setHidden(library.hidden); setCategoryCatalog(library.categories); };
-    load(); window.addEventListener('audiopatch-components-changed', load); window.addEventListener('storage', load);
+    void initializeAccountLibrary().then(load); window.addEventListener('audiopatch-components-changed', load); window.addEventListener('storage', load);
     return () => { window.removeEventListener('audiopatch-components-changed', load); window.removeEventListener('storage', load); };
   }, []);
   useEffect(() => { if (selectedNodeId && selectedNodeIds.length === 1) { setOpen(true); setTab('project'); setProjectTab('inspector'); } }, [selectedNodeId, selectedNodeIds]);
@@ -90,7 +91,7 @@ export default function FloatingToolbar({ svgRef, onOpenCanvas, onAutoAlign, pro
     s.updateVlan(id, { tag, name });
   };
   const exportSvg = () => {
-    const svg = svgRef.current?.cloneNode(true) as SVGSVGElement | undefined; if (!svg) return;
+    const svg = exportSnapshot(); if (!svg) return;
     svg.querySelectorAll('.route-edit-handles, .cable-reconnect-handles, .cable-reconnect-preview, .cable-selection-box').forEach(element => element.remove());
     svg.insertAdjacentHTML('afterbegin', `<title>Iko Connect diagram</title><metadata>${new Date().toISOString()}</metadata>`);
     download('audiopatch-diagram.svg', 'image/svg+xml', new XMLSerializer().serializeToString(svg));

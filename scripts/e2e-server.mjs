@@ -1,0 +1,12 @@
+import { mkdtempSync, chmodSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+const directory = mkdtempSync(join(tmpdir(), 'iko-e2e-'));
+const key = join(directory,'key.pem'), cert = join(directory,'cert.pem');
+execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-sha256','-nodes','-keyout',key,'-out',cert,'-days','1','-subj','/CN=localhost'],{stdio:'ignore'});
+chmodSync(key,0o600);
+const server = spawn(process.execPath, ['dist/server/entry.mjs'], { stdio: 'inherit', env: { ...process.env, IKO_DATABASE_PATH: join(directory, 'test.sqlite'), HOST: '127.0.0.1', PORT: '4361', SERVER_CERT_PATH: cert, SERVER_KEY_PATH: key } });
+const stop = () => server.kill('SIGTERM');
+process.on('SIGINT', stop); process.on('SIGTERM', stop);
+server.on('exit', code => { rmSync(directory, { recursive: true, force: true }); process.exit(code ?? 0); });

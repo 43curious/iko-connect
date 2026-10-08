@@ -1,5 +1,6 @@
 import { normalizeCanvasData, uniqueSpaceName } from '../../store/canvasDocument';
 import type { CanvasData } from '../../store/canvasDocument';
+import { migrateDocument } from '../../store/documentMigrations';
 
 export type SharedCanvas = CanvasData;
 export type CanvasDocument = { type: 'iko-connect'; version: 1; readOnly: boolean; canvas: SharedCanvas };
@@ -23,9 +24,9 @@ export const protectedViewJson = async (canvas: SharedCanvas, password: string) 
 };
 
 const normalizeDocument = (document: CanvasDocument): CanvasDocument | null => {
-  if (document?.type !== 'iko-connect' || document.version !== 1 || typeof document.readOnly !== 'boolean') return null;
-  const canvas = normalizeCanvasData(document.canvas);
-  return canvas ? { ...document, canvas } : null;
+  if (document?.type !== 'iko-connect' || ![0, 1].includes(document.version) || typeof document.readOnly !== 'boolean') return null;
+  const canvas = migrateDocument(document.canvas, document.version);
+  return canvas ? { ...document, version: 1, canvas } : null;
 };
 
 export const openCanvasFile = async (text: string, password = ''): Promise<CanvasDocument | 'password-required' | null> => {

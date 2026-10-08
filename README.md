@@ -5,14 +5,30 @@ Astro diagram editor with database-backed user accounts, private per-user projec
 ## Commands
 
 ```sh
-npm install
-npm run dev
+npm ci
+npm run dev -- --background
 npm test
 npm run test:watch
 npm run build
+npx playwright install --with-deps
+npm run test:browser
 ```
 
 Development uses a local SQLite database at `.data/iko-connect.sqlite`. Override it with `IKO_DATABASE_PATH`. Production builds use Astro's standalone Node adapter; deploy the generated Node server with persistent storage for SQLite, or replace `src/server/db.ts` with a managed database adapter before scaling to multiple instances.
+
+Use Node 24 or newer. [OPERATIONS.md](OPERATIONS.md) covers persistent Docker
+deployment, scheduled SQLite backups, restoring to a fresh path, health checks
+and private metrics. Database migrations apply transactionally at startup.
+The first six release issues are implemented; remaining public-release gates are
+tracked in [RELEASE_1_0.md](RELEASE_1_0.md).
+
+Autosave retries temporary failures and preserves revision conflicts as local
+drafts, with Retry, Save a copy, Download and Reload controls. Component libraries
+save to the account and follow it between browsers; old browser presets require
+the library's **Import browser library** action. **Export library** keeps a JSON
+copy. Large diagrams cull offscreen SVG elements while Fit and SVG export include
+the complete diagram. Run `npm run benchmark:canvas` and
+`npm run benchmark:canvas:unculled` to compare rendering on your reference device.
 
 Routes:
 
@@ -28,7 +44,13 @@ The homepage, accounts, workspace, library, and editor share a neutral shadcn/ui
 
 Each port group in the inspector and library has a **Bidirectional** checkbox for patch sockets that accept signals in either direction. Moving a checked group changes its physical face while retaining that capability. Cable direction follows I/O changes while both ends stay attached to the same ports. Manual bend coordinates are preserved in reversed travel order, and the port and cable changes share one undo/redo entry.
 
-Browser checks: `scripts/check-design-system.mjs`, `check-library.mjs`, `check-workspace.mjs`, `check-routing.mjs`, and `check-manual-routing.mjs`. Set `IKO_CHECK_EMAIL`, `IKO_CHECK_PASSWORD`, and `IKO_CHECK_URL`; Playwright checks also accept `PLAYWRIGHT_MODULE` and optional `IKO_CHECK_SCREENSHOTS`.
+`npm run test:browser` is the self-contained Chromium/Firefox/WebKit release suite;
+it uses disposable test accounts, an isolated database and HTTPS. GitHub Actions
+runs types, unit tests, build, acceptance and the performance guard. Older optional
+scripts remain available for additional manual acceptance: `check-design-system`,
+`check-library`, `check-workspace`, `check-routing`, and `check-manual-routing` in
+`scripts/`. These older scripts require `IKO_CHECK_EMAIL`, `IKO_CHECK_PASSWORD`,
+`IKO_CHECK_URL`, and optionally `PLAYWRIGHT_MODULE` / `IKO_CHECK_SCREENSHOTS`.
 
 ## Routing
 

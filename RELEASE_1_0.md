@@ -1,74 +1,60 @@
 # Iko Connect: path to 1.0
 
-This is a prioritized assessment of the current repository, not a claim that the
-items below have been implemented. The immediate priority is protecting users'
-work and making releases repeatable. Performance work should follow measured
-browser bottlenecks; routing already has a Worker, caches, bundling, and benchmarks.
+The first six issues are implemented in the repository. Deployment activation,
+external alert destinations, off-host backups, and a reference-device performance
+run still belong to the release process. See [OPERATIONS.md](OPERATIONS.md) for
+commands and deployment configuration.
 
-## Release blockers
+## Implemented release work
 
-1. **Finish save recovery and conflict handling.** `Canvas.tsx` already serializes
-   saves, keeps local drafts, detects revision conflicts, and retries when the
-   browser comes online. Add retries with backoff for transient server errors,
-   actionable session-expiry handling, and explicit Retry / Save a copy / Reload
-   choices. Checkpoint drafts when the page becomes hidden, including active
-   edits, and expose failures to store a local draft. Page lifecycle handling
-   should account for background timer throttling documented in the
-   [Page Visibility API](https://developer.mozilla.org/en-US/docs/Web/API/Page_Visibility_API).
-   **Done when:** offline edits, a temporary 503, an expired session, two tabs,
-   storage exhaustion, and closing during an edit all have browser tests that
-   demonstrate recovery without silently overwriting another revision.
+1. **Save recovery.** A revision-aware coordinator serializes writes, retries
+   transient failures with bounded backoff, blocks stale revisions, and retains
+   local drafts. The editor offers Retry, Save a copy, Download changes, and
+   Reload, with explicit session-expiry and draft-storage failure messages. Hidden
+   pages checkpoint active edits. Older responses cannot clear a newer active
+   edit. Browser tests cover offline/online, temporary 503, expired session, two
+   writers, full local storage, visibility changes, copy recovery, and reopen.
 
-2. **Add backups, restore drills, and migrations.** `src/server/db.ts` creates
-   tables at startup; `projects.schema_version` is currently written as 1.
-   Introduce tracked database migrations and explicit document migrations, with
-   old project/export fixtures. Configure persistent production storage and
-   scheduled backups using a supported
-   [SQLite backup mechanism](https://www.sqlite.org/backup.html).
-   **Done when:** a backup restores onto a fresh deployment, an upgrade retains
-   accounts/projects, and older files import without losing ports or bends.
+2. **Backups and migrations.** Transactional database migrations adopt existing
+   databases and create account libraries. Document version 0 imports migrate to
+   1 without changing connector IDs or manual bends; unknown future versions are
+   rejected. Backup and restore CLIs verify live WAL snapshots, use private file
+   permissions, retain verified snapshots, and refuse restore over an existing
+   database. Docker Compose provisions persistent volumes and daily backups.
+   Tests cover upgrade preservation, rollback, restore/restart, locks and disk full.
 
-3. **Make release checks automatic.** Unit tests and build checks pass, but this
-   repository has no checked-in CI workflow. Browser scripts rely on supplied
-   credentials and an externally available Playwright installation. Pin the
-   browser test dependency, provision an isolated test database/user, and run
-   type checks, unit tests, builds, and critical browser flows in CI. Follow
-   [Playwright's CI setup](https://playwright.dev/docs/ci).
-   **Done when:** a clean checkout can run the checks without a developer's
-   browser setup or production account; failures retain traces/screenshots.
+3. **Automatic release checks.** GitHub Actions runs types, unit tests, a build,
+   Chromium/Firefox/WebKit acceptance, and the large-canvas benchmark. Pinned
+   Playwright uses an isolated HTTPS server, temporary database and test accounts,
+   with failure traces/screenshots. No external browser installation or real
+   account credentials are required after the documented dependency installation.
+   Compatible dependency updates resolve the npm audit findings.
 
-4. **Make the component library durable and account-specific.** Library presets,
-   hidden components, and category organization currently live in browser-wide
-   `localStorage`, although projects are stored per account on the server. Add
-   account-backed library persistence and a migration/import for existing local
-   libraries; retain offline recovery and provide a library export.
-   **Done when:** presets follow a user to another browser and accounts sharing a
-   browser do not share private presets unintentionally.
+4. **Account libraries.** Presets, hidden items and organization save to the
+   authenticated account with revision checks, offline drafts, recovery controls
+   and JSON export. Browser caches are account-scoped; adopting the old shared
+   browser library requires an explicit import and ownership claim. Acceptance
+   tests check another browser and two accounts sharing browser storage.
 
-## Performance and reliability work
+5. **Measured canvas performance.** Large scenes cull offscreen SVG nodes/cables,
+   retain selected objects and cables crossing the viewport, and keep Fit based
+   on complete geometry. SVG export temporarily renders all objects and exports
+   the full world bounds. Draft serialization is deferred while typing/dragging.
+   `benchmark:canvas` measures a 500-node / 2,000-distinct-cable fixture including
+   pan, zoom, drag, bend editing, reconnect, autosave, serialization and heap.
+   `benchmark:canvas:unculled` records the matching baseline. Results and budgets
+   are in [PERFORMANCE_ROADMAP.md](PERFORMANCE_ROADMAP.md); local numbers are not a
+   production SLA.
 
-5. **Measure and reduce browser work on large diagrams.** `Canvas.tsx` renders all
-   nodes and cables; components are already memoized and geometry is cached.
-   Profile pan, zoom, component drag, bend editing, reconnection, and autosave on
-   representative scenes up to the supported 500-node / 2,000-cable limits,
-   within the 2 MiB document limit. Add viewport culling if SVG rendering dominates,
-   and throttle draft serialization if storage/JSON work dominates. Keep selected
-   handles, crossing cables, Fit, and complete exports correct when culling.
-   **Done when:** reference-device frame-time, interaction latency, memory, and
-   routing baselines exist, with documented budgets and repeatable regression
-   comparisons. The small-scene routing improvement in `PERFORMANCE_ROADMAP.md`
-   is useful evidence, not a large-diagram or production guarantee.
+6. **Production diagnostics.** Structured request logs and response IDs omit
+   private content. Readiness probes database writes; protected metrics track
+   saves, conflicts, database latency/failures and safe client Worker/draft events.
+   JSON request limits apply while streaming, including absent Content-Length.
+   API acceptance checks enforce authentication, CSRF and revision boundaries.
+   Health, real lock contention, disk-full rollback and restart/restore are tested.
+   Docker and operations instructions include health and stale-backup checks.
 
-6. **Make production failures diagnosable.** Add structured server error/request
-   logs, a health/readiness endpoint, and monitoring for failed saves, revision
-   conflicts, database latency, and Worker failures. Check request size limits
-   even when Content-Length is absent, and test authorization/CSRF through the
-   deployed API. Exercise disk-full, database contention, and server restart
-   scenarios. Keep credentials and project contents out of logs.
-   **Done when:** a failed save can be traced and an unhealthy deployment is
-   detected without reproducing the issue in a user's browser. Keep SQLite for a
-   single-instance deployment; revisit database architecture if load measurements
-   or deployment requirements justify it.
+## Remaining public 1.0 gates
 
 7. **Finish account recovery for a public release.** Login, registration, secure
    sessions, CSRF checks, and per-IP authentication throttling exist. Add password
@@ -89,12 +75,9 @@ browser bottlenecks; routing already has a Worker, caches, bundling, and benchma
 
 ## Suggested sequence
 
-Save recovery and CI first; backups/migrations and library persistence next;
-then measured browser performance and production monitoring. Complete account
-recovery and browser/export acceptance before a public 1.0 tag. Set the package
-version and publish release notes only after these gates pass.
-
-Collaboration, a routing-engine rewrite, WASM, and changing databases are later
-options, not prerequisites for 1.0. Extract save coordination and canvas gesture
-handling into smaller modules when implementing the related work, rather than
-doing a broad refactor without a concrete behavior to verify.
+Activate persistent deployment storage, backups and external monitoring; run a
+restore drill and the performance harness on the intended reference device.
+Complete account recovery and the remaining editing/touch acceptance cases before
+a public 1.0 tag. Set the package version and publish release notes once those
+gates pass. Collaboration, a routing rewrite, WASM and switching databases remain
+later options rather than release prerequisites.

@@ -56,6 +56,51 @@ Component-order ties now use operation-local connected-port offsets, not old pos
 
 The bundle planner tries a centered trunk bank and shared upper/lower rails; winding corridors and incompatible port permutations still use independent A*. Dominant-family bands are a layout heuristic, not a guarantee that arbitrary mixed-device or cyclic graphs can be drawn without crossings. Joint port-aware layout remains deferred; impossible routes still report `unroutable` rather than rendering an unsafe overlapping path.
 
+## Large-canvas browser baseline (2026-10-08)
+
+`npm run benchmark:canvas` runs a reproducible 500-device / 2,000-distinct-cable
+scene (752,688 JSON bytes) in pinned Chromium. Each device has five input and
+five output sockets; four circuits per device are connected and a spare socket
+is used to test reconnection. Routing is manual. Automatic routing remains
+covered by the separate routing benchmarks and golden fixtures.
+
+`npm run benchmark:canvas:unculled` repeats the same interactions with viewport
+culling disabled. The fixture checks pan, zoom, node drag, keyboard bend editing,
+keyboard endpoint reconnection, autosave, JSON/storage work and browser heap.
+The current local observations on this ARM64 Mac, Node 26.10, Chromium 153,
+headless at 1280×720 were:
+
+| Measurement | All objects rendered | Viewport culling |
+| --- | ---: | ---: |
+| Load + first visible device | 555 ms | 395 ms |
+| 60 pan moves | 3,089 ms | 1,255 ms |
+| 12 wheel zoom events | 1,079 ms | 781 ms |
+| 30 node drag moves | 1,287 ms | 606 ms |
+| One keyboard bend edit | 109 ms | 49 ms |
+| Endpoint reconnect | 302 ms | 118 ms |
+| Autosave observed after reconnect | 1,915 ms | 1,904 ms |
+| JSON stringify / local storage write | 0.4 / 0.4 ms | 0.5 / 0.5 ms |
+| Frame interval p95 | 16.8 ms | 16.7 ms |
+| JS heap at final snapshot | 109.8 MB | 34.5 MB |
+| SVG elements at final snapshot | 26,020 | 628 |
+
+These are single local observations, not repeated medians or a production SLA.
+Interaction times include Playwright command delivery and render/automation
+waits; heap is an end-of-run snapshot rather than a peak. Autosave includes the
+1.2-second debounce and polling. Culling reduced DOM/memory and interaction work;
+the original frame rate was already near 60 fps. Run the harness repeatedly on
+the intended reference machine before setting tighter user-facing budgets.
+
+CI uses broad catastrophic-regression guards: p95 frame interval below 250 ms,
+heap below 150 MiB, and fewer than 6,000 SVG elements in the culled fixture.
+The target on the reference machine is p95 at or below 33 ms, heap below 100 MiB,
+and JSON plus draft writes below 10 ms; tighten CI only after stable runner data.
+Reports are attached to Playwright results. Unit and browser regressions verify
+crossing cables, selected objects, full-geometry Fit and complete SVG exports.
+The export renders the full diagram only while taking its snapshot, then restores
+culling. Active typing/dragging marks saves dirty without serializing each event;
+commits and visibility/page-hide checkpoints store the latest document.
+
 ## Higher-risk ideas intentionally deferred
 
 - Affected-route rerouting with fixed occupancy.

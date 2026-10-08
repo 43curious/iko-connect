@@ -13,6 +13,16 @@ import '../../styles/port-group-editor.css';
 
 const MIME = 'application/x-iko-port-group';
 const headings = { ordinary: { input: 'Inputs', output: 'Outputs' }, patchbay: { input: 'Left', output: 'Right' }, 'ethernet-switch': { input: 'Top', output: 'Bottom' } };
+// Numbered connectors normalize their group name on projection. Keep the exact
+// text being edited locally so a trailing space can become a word separator.
+function PortTypeInput({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [draft, setDraft] = useState(value), focused = useRef(false);
+  useEffect(() => { if (!focused.current) setDraft(value); }, [value]);
+  return <Input aria-label="Port type" maxLength={190} value={draft}
+    onFocus={() => { focused.current = true; }}
+    onBlur={() => { focused.current = false; setDraft(value); }}
+    onChange={event => { setDraft(event.target.value); onChange(event.target.value); }} />;
+}
 export type GroupMoveResult = string | { index: number } | undefined;
 type Props = {
   groups: Groups<EditablePortGroup>;
@@ -96,7 +106,7 @@ export default function PortGroupEditor({ groups, layout, compact = false, onMov
               else if (event.key === 'ArrowDown' && index < groups[side].length - 1) move({ from: { side, index }, to: { side, boundary: index + 2 } }, 'grip');
               else setMessage('This group is already at the end of the section.');
             }}><GripVertical /></Button>
-          <label><span className={compact ? 'sr-only' : undefined}>Port type</span><Input aria-label="Port type" maxLength={190} value={group.type} onChange={event => onPatch(side, index, { type: event.target.value })} /></label>
+          <label><span className={compact ? 'sr-only' : undefined}>Port type</span><PortTypeInput value={group.type} onChange={type => onPatch(side, index, { type })} /></label>
           <label className="port-group-amount"><span className={compact ? 'sr-only' : undefined}>Port amount</span><Input aria-label="Port amount" type="number" min="0" value={group.amount} onChange={event => onPatch(side, index, { amount: Math.max(0, Number(event.target.value)) })} /></label>
           <Popover open={actions?.from.side === side && actions.from.index === index && actions.group === group} onOpenChange={open => setActions(open ? { from: { side, index }, group } : null)}>
             <PopoverTrigger asChild><Button variant="ghost" size="icon-sm" aria-label={`Actions for ${group.type} group`} title="Group actions"><Ellipsis /></Button></PopoverTrigger>

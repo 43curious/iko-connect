@@ -1,10 +1,11 @@
+import { initializeAccountLibrary } from '../library/accountLibrary';
 import { useEffect, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { CATEGORY_COLORS, recognizedLayout } from '../../nodes/NodeTypes';
 import PortGroupEditor from '../ports/PortGroupEditor';
 import { compact, groupPlacement, liveGroupsBySide, moveLivePorts } from '../ports/portGroups';
 import type { LivePortGroup as PortGroup } from '../ports/portGroups';
-import { withPresetColumns } from '../library/libraryCatalog';
+import { loadLibrary, saveLibrary, withPresetColumns } from '../library/libraryCatalog';
 import { useCanvasStore } from '../../store/canvasStore';
 import { hasEthernetPort } from '../../types/graph';
 import type { Port } from '../../types/graph';
@@ -14,7 +15,6 @@ import { NativeSelect } from '../ui/native-select';
 import { Textarea } from '../ui/textarea';
 import { ChevronDown, Save, Trash2 } from 'lucide-react';
 
-const COMPONENTS_KEY = 'audiopatch-components';
 const labelFor = (group: PortGroup, index: number) => group.before && compact(`${group.before}${group.after ?? ''}`) === group.type ? `${group.before}${index + 1}${group.after ?? ''}` : group.amount === 1 ? (group.type || 'PORT') : `${group.type || 'PORT'} ${index + 1}`;
 const buildPorts = (groups: PortGroup[]): Port[] => groups.flatMap(group => Array.from({ length: Math.max(0, group.amount) }, (_, index) => ({ id: group.ids[index] ?? crypto.randomUUID(), label: labelFor(group, index), side: group.side, position: group.position, signalType: group.signalType, aliases: group.aliases[index], groupId: group.groupId })));
 
@@ -38,10 +38,11 @@ export default function NodeInspector({ categories }: { categories: string[] }) 
     updateNode(node.id, { ports });
   };
   const patchAlias = (id: string, value: string) => updateNode(node.id, { ports: node.ports.map(port => port.id === id ? { ...port, aliases: Object.assign([...(port.aliases ?? [])], { [portLayer - 1]: value }) } : port) });
-  const savePreset = () => {
-    const saved = JSON.parse(localStorage.getItem(COMPONENTS_KEY) ?? '[]') as { label: string; category?: string }[];
+  const savePreset = async () => {
+    await initializeAccountLibrary();
+    const library = loadLibrary(), saved = library.presets;
     const preset = withPresetColumns({ id: crypto.randomUUID(), label: node.label, category: node.category || 'Custom', layout, inputGroups: [], outputGroups: [] }, groups);
-    localStorage.setItem(COMPONENTS_KEY, JSON.stringify([...saved.filter(item => item.label !== preset.label || (item.category || 'Custom') !== preset.category), preset]));
+    saveLibrary([...saved.filter(item => item.label !== preset.label || (item.category || 'Custom') !== preset.category), preset], library.hidden, library.categories);
     updateNode(node.id, { catalogId: preset.id }); window.dispatchEvent(new Event('audiopatch-components-changed'));
   };
 

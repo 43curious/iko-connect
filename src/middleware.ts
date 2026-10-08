@@ -1,21 +1,28 @@
 import { defineMiddleware } from 'astro:middleware';
 import { readSession } from './server/auth';
+import { randomUUID } from 'node:crypto';
+import { recordRequest, errorCode } from './server/monitoring';
+import { json } from './server/http';
 
 const protectedPage = (pathname: string) => pathname === '/app' || pathname.startsWith('/app/');
 
 export const onRequest = defineMiddleware(async (context, next) => {
-  context.locals.session = readSession(context.cookies);
-  const { pathname, search } = context.url;
+  const started = performance.now(), requestId = randomUUID();
+  let code: string | undefined;
+  let response: Response;
+  try {
+    context.locals.session = readSession(context.cookies);
+    const { pathname, search } = context.url;
 
-  if (protectedPage(pathname) && !context.locals.session) {
-    const nextPath = `${pathname}${search}`;
-    return context.redirect(`/login/?next=${encodeURIComponent(nextPath)}`, 303);
-  }
-  if ((pathname === '/login' || pathname === '/login/' || pathname === '/register' || pathname === '/register/') && context.locals.session) {
-    return context.redirect('/app/', 303);
-  }
-
-  const response = await next();
+    if (protectedPage(pathname) && !context.locals.session) {
+      const nextPath = `${pathname}${search}`;
+      response = context.redirect(`/login/?next=${encodeURIComponent(nextPath)}`, 303);
+    } else if ((pathname === '/login' || pathname === '/login/' || pathname === '/register' || pathname === '/register/') && context.locals.session) {
+      response = context.redirect('/app/', 303);
+    } else { response = await next(); }
+  } catch (error) { code = errorCode(error); response = json({ error: 'Server temporarily unavailable.', requestId }, 503); }
+  recordRequest(context.request.method, context.url.pathname, response.status, performance.now() - started, requestId, code);
+  response.headers.set('X-Request-Id', requestId);
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   response.headers.set('X-Frame-Options', 'DENY');
