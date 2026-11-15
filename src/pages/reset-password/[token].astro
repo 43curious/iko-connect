@@ -1,0 +1,31 @@
+---
+import AccountLayout from '../../components/AccountLayout.astro';
+import { allowAuthAttempt, destroySession, isSameOrigin } from '../../server/auth';
+import { hasPasswordReset, resetPassword } from '../../server/accounts';
+import { notifyPasswordChanged } from '../../server/recoveryMail';
+import { authClientAddress } from '../../server/requestSecurity';
+import { readForm } from '../../server/http';
+import { buttonVariants } from '../../components/ui/button';
+const token = Astro.params.token ?? '';
+let valid = hasPasswordReset(token), error = '', complete = false;
+if (Astro.request.method === 'POST') {
+  if (!isSameOrigin(Astro.request)) return new Response('Request verification failed.', { status: 403 });
+  const retry = allowAuthAttempt(`reset-ip:${authClientAddress(Astro.request, Astro.clientAddress)}`);
+  if (retry) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retry) } });
+  const form = await readForm(Astro.request), password = form.get('password') ?? '';
+  if (password !== form.get('confirmation')) error = 'Passwords do not match.';
+  else {
+    const result = await resetPassword(token, password);
+    if ('error' in result) { error = result.error; Astro.response.status = 400; valid = hasPasswordReset(token); }
+    else {
+      complete = true; notifyPasswordChanged(result.user.email);
+      if (Astro.locals.session?.user.id === result.user.id) destroySession(Astro.cookies);
+    }
+  }
+}
+---
+<AccountLayout title="Choose a new password"><header><h1>{complete ? 'Password updated' : 'Choose a new password'}</h1></header>
+  {complete ? <><p role="status">Your password has changed. All devices have been signed out.</p><a class={buttonVariants()} href="/login/">Sign in</a></>
+    : !valid ? <><p role="alert">This reset link is invalid or expired.</p><a href="/forgot-password/">Request a new reset link</a></>
+    : <>{error && <div class="auth-error" role="alert">{error}</div>}<form method="post"><label>New password<input class="form-input" type="password" name="password" aria-describedby="password-guidance" autocomplete="new-password" minlength="12" maxlength="256" required /></label><small id="password-guidance">Use at least 12 characters.</small><label>Confirm new password<input class="form-input" type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="256" required /></label><button class={buttonVariants()} type="submit">Update password</button></form></>}
+</AccountLayout>

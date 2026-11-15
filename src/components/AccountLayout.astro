@@ -1,0 +1,10 @@
+---
+import '../styles/account.css';
+interface Props { title: string; }
+const { title } = Astro.props;
+---
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex,nofollow,noarchive" /><link rel="icon" href="/favicon.svg" type="image/svg+xml" /><title>{title} — Iko Connect</title></head>
+  <body><main class="auth-shell"><a class="ui-brand" href="/"><span class="ui-mark" aria-hidden="true"><i /><i /><i /></span>Iko Connect</a><section class="auth-card"><slot /></section></main></body>
+</html>

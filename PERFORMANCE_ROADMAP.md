@@ -152,10 +152,39 @@ the audit is fixed by suppressing editing shortcuts in the viewer.
 
 The dependency audit is clean after compatible updates to Astro, its Node
 adapter, and affected transitive packages. Read-only pages use `no-store` and
-`no-referrer`; link tokens are redacted from request logs. Public account recovery,
-account deletion, and broader touch acceptance remain the existing release gates
-in [RELEASE_1_0.md](RELEASE_1_0.md). Enable compression at the production HTTPS
+`no-referrer`; link tokens are redacted from request logs. Account recovery,
+deletion, and automated mobile acceptance are now implemented as described in
+[RELEASE_1_0.md](RELEASE_1_0.md). Enable compression at the production HTTPS
 proxy as described in [OPERATIONS.md](OPERATIONS.md).
+
+## Account and touch release work (2026-11-15)
+
+Recovery, password changes, session revocation and deletion stay on the server;
+only cache cleanup/deletion notifications run in the editor. Scrypt runs before
+taking write locks, and password replacement plus session/reset revocation commit
+together. Reset mail runs asynchronously with bounded concurrency/retries; client
+responses do not wait for SMTP. Account forms are limited before password work.
+
+Touch navigation uses animation-frame updates and viewport transforms without
+rerouting cables. A second finger cancels the current drag before pinching, and
+pointer cancellation restores the transaction without adding undo entries.
+Larger port hit shapes render only for coarse pointers, preserving desktop DOM
+counts. Existing routing data, worker behavior, lane spacing and manual bend
+constraints are unchanged. Acceptance now includes mobile Chromium, iPhone
+WebKit and iPad WebKit emulation alongside all three desktop engines.
+
+`npm run test:browser` passes 56 scenarios; the large-canvas performance case
+runs separately with `npm run benchmark:canvas`. Physical-device gestures,
+production mail delivery and the real HTTPS proxy still require deployment
+checks; local emulation cannot certify those environments.
+
+Three local production-build canvas runs after these changes recorded editor
+load times of 278–492 ms (303 ms median) and viewer load times of 271–294 ms
+(277 ms median). Frame p95 remained 16.7–16.8 ms, with 628 editor SVG elements.
+Heap snapshots ranged from 29.9 to 94.6 MB depending on garbage collection.
+The viewer fetched 346,208 JavaScript bytes versus 469,329 in the editor, still
+26% less. All existing performance guards passed. These are local measurements,
+not an SLA or a physical-device result.
 
 ## Higher-risk ideas intentionally deferred
 

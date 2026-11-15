@@ -28,7 +28,7 @@ const specsUrl = (label: string, value?: string) => {
 function FloatingToolbar({ exportSnapshot, svgRef, onOpenCanvas, onAutoAlign, projectId, csrfToken, automaticRouting }: { exportSnapshot: () => SVGSVGElement | undefined; svgRef: React.RefObject<SVGSVGElement | null>; onOpenCanvas: (document: CanvasDocument, merge?: boolean) => void; onAutoAlign: () => void; projectId?: string; csrfToken?: string; automaticRouting: boolean }) {
   const fileInput = useRef<HTMLInputElement>(null), fileMode = useRef<'open' | 'import'>('open');
   const [q, setQ] = useState(''), [exportPassword, setExportPassword] = useState(''), [notice, setNotice] = useState('');
-  const [open, setOpen] = useState(true), [tab, setTab] = useState('library'), [projectTab, setProjectTab] = useState('general');
+  const [open, setOpen] = useState(() => !window.matchMedia('(pointer: coarse)').matches), [tab, setTab] = useState('library'), [projectTab, setProjectTab] = useState('general');
   const [saved, setSaved] = useState<LibraryPreset[]>([]), [hidden, setHidden] = useState<string[]>([]), [categoryCatalog, setCategoryCatalog] = useState(defaultCategoryCatalog);
   const [vlanTag, setVlanTag] = useState('10'), [vlanName, setVlanName] = useState(''), [vlanColor, setVlanColor] = useState('#22c55e');
   const selectedNodeId = useCanvasStore(state => state.selectedNodeId), selectedNodeIds = useCanvasStore(state => state.selectedNodeIds);
@@ -56,7 +56,7 @@ function FloatingToolbar({ exportSnapshot, svgRef, onOpenCanvas, onAutoAlign, pr
     void initializeAccountLibrary().then(load); window.addEventListener('audiopatch-components-changed', load); window.addEventListener('storage', load);
     return () => { window.removeEventListener('audiopatch-components-changed', load); window.removeEventListener('storage', load); };
   }, []);
-  useEffect(() => { if (selectedNodeId && selectedNodeIds.length === 1) { setOpen(true); setTab('project'); setProjectTab('inspector'); } }, [selectedNodeId, selectedNodeIds]);
+  useEffect(() => { if (selectedNodeId && selectedNodeIds.length === 1) { if (!window.matchMedia('(pointer: coarse)').matches) setOpen(true); setTab('project'); setProjectTab('inspector'); } }, [selectedNodeId, selectedNodeIds]);
   const center = () => { const rect = svgRef.current?.getBoundingClientRect(), viewport = useCanvasStore.getState().viewport; return { x: ((rect?.width ?? 1000) / 2 - viewport.x) / viewport.zoom, y: ((rect?.height ?? 700) / 2 - viewport.y) / viewport.zoom }; };
   const notify = (message: string) => { setNotice(message); };
   const download = (name: string, type: string, text: string) => { const anchor = document.createElement('a'); anchor.href = URL.createObjectURL(new Blob([text], { type })); anchor.download = name; anchor.click(); URL.revokeObjectURL(anchor.href); };

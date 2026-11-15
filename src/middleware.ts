@@ -2,7 +2,7 @@ import { defineMiddleware } from 'astro:middleware';
 import { readSession } from './server/auth';
 import { randomUUID } from 'node:crypto';
 import { recordRequest, errorCode } from './server/monitoring';
-import { json } from './server/http';
+import { json, RequestError } from './server/http';
 
 const protectedPage = (pathname: string) => pathname === '/app' || pathname.startsWith('/app/');
 
@@ -21,16 +21,19 @@ export const onRequest = defineMiddleware(async (context, next) => {
     } else if ((pathname === '/login' || pathname === '/login/' || pathname === '/register' || pathname === '/register/') && context.locals.session) {
       response = context.redirect('/app/', 303);
     } else { response = await next(); }
-  } catch (error) { code = errorCode(error); response = json({ error: 'Server temporarily unavailable.', requestId }, 503); }
+  } catch (error) {
+    if (error instanceof RequestError) response = json({ error: error.message }, error.status);
+    else { code = errorCode(error); response = json({ error: 'Server temporarily unavailable.', requestId }, 503); }
+  }
   recordRequest(context.request.method, context.url.pathname, response.status, performance.now() - started, requestId, code);
   response.headers.set('X-Request-Id', requestId);
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   // Account pages and revocable view links must never enter shared/browser caches.
-  if (context.locals.session || protectedPage(context.url.pathname) || context.url.pathname.startsWith('/view/')) {
+  if (context.locals.session || protectedPage(context.url.pathname) || /^\/(?:view|reset-password|forgot-password|login|register)(?:\/|$)/.test(context.url.pathname)) {
     response.headers.set('Cache-Control', 'no-store');
   }
-  if (context.url.pathname.startsWith('/view/')) {
+  if (/^\/(?:view|reset-password)(?:\/|$)/.test(context.url.pathname)) {
     response.headers.set('Referrer-Policy', 'no-referrer');
     response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
   }

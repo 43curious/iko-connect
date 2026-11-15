@@ -4,11 +4,10 @@ export class RequestError extends Error {
 export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
 
 /** Bound bytes while streaming, including chunked requests without Content-Length. */
-export async function readJson(request: Request, limit = 2 * 1024 * 1024 + 4096): Promise<Record<string, unknown>> {
-  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') throw new RequestError(415, 'JSON required.');
+async function readBody(request: Request, limit: number) {
   if (Number(request.headers.get('content-length')) > limit) throw new RequestError(413, 'Request is too large.');
   const reader = request.body?.getReader();
-  if (!reader) throw new RequestError(400, 'Invalid JSON.');
+  if (!reader) throw new RequestError(400, 'Request body required.');
   const chunks: Uint8Array[] = []; let size = 0;
   try {
     while (true) {
@@ -19,13 +18,24 @@ export async function readJson(request: Request, limit = 2 * 1024 * 1024 + 4096)
     }
     const bytes = new Uint8Array(size); let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    const result: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
-    return result as Record<string, unknown>;
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch (error) {
     if (error instanceof RequestError) throw error;
-    throw new RequestError(400, 'Invalid JSON.');
+    throw new RequestError(400, 'Invalid request body.');
   } finally { reader.releaseLock(); }
+}
+export async function readJson(request: Request, limit = 2 * 1024 * 1024 + 4096): Promise<Record<string, unknown>> {
+  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') throw new RequestError(415, 'JSON required.');
+  const text = await readBody(request, limit);
+  try {
+    const result: unknown = JSON.parse(text);
+    if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error();
+    return result as Record<string, unknown>;
+  } catch { throw new RequestError(400, 'Invalid JSON.'); }
+}
+export async function readForm(request: Request) {
+  if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/x-www-form-urlencoded') throw new RequestError(415, 'Form data required.');
+  return new URLSearchParams(await readBody(request, 16 * 1024));
 }
 export function requestFailure(error: unknown) {
   if (error instanceof RequestError) return json({ error: error.message }, error.status);

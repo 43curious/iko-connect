@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import type { AstroCookies } from 'astro';
 import database from './db';
+import { publicOrigin } from './requestSecurity';
 
 const scrypt = (password: string, salt: Buffer, options: { N: number; r: number; p: number; maxmem: number }) => new Promise<Buffer>((resolve, reject) => {
   scryptCallback(password, salt, 64, options, (error, derived) => error ? reject(error) : resolve(Buffer.from(derived)));
@@ -14,18 +15,18 @@ const DUMMY_SALT = Buffer.from('iko-connect-login', 'utf8');
 const AUTH_WINDOW_MS = 15 * 60 * 1000;
 const AUTH_MAX_ATTEMPTS = 10;
 
-/** Shared by login and registration; counting before scrypt limits unauthenticated CPU work.
- * ponytail: per-IP limit also affects NAT users; use a distributed rate limiter if traffic grows beyond one SQLite instance.
+/** Database-backed rate windows; callers namespace recovery and account keys.
+ * Count before scrypt. Per-IP limits also affect NAT users; scale beyond one instance with a shared limiter.
  */
-export const allowAuthAttempt = (address: string, now = Date.now()) => {
+export const allowAuthAttempt = (address: string, now = Date.now(), limit = AUTH_MAX_ATTEMPTS, windowMs = AUTH_WINDOW_MS) => {
   database.prepare('DELETE FROM auth_attempts WHERE expires_at <= ?').run(now);
   const key = tokenHash(address);
   const row = database.prepare(`INSERT INTO auth_attempts (address_hash, attempts, expires_at) VALUES (?, 1, ?)
     ON CONFLICT(address_hash) DO UPDATE SET
       attempts = CASE WHEN expires_at <= ? THEN 1 ELSE attempts + 1 END,
       expires_at = CASE WHEN expires_at <= ? THEN excluded.expires_at ELSE expires_at END
-    RETURNING attempts, expires_at`).get(key, now + AUTH_WINDOW_MS, now, now) as { attempts: number; expires_at: number };
-  return row.attempts <= AUTH_MAX_ATTEMPTS ? 0 : Math.ceil((row.expires_at - now) / 1000);
+    RETURNING attempts, expires_at`).get(key, now + windowMs, now, now) as { attempts: number; expires_at: number };
+  return row.attempts <= limit ? 0 : Math.ceil((row.expires_at - now) / 1000);
 };
 
 export type AuthUser = { id: string; email: string; displayName: string };
@@ -36,14 +37,16 @@ type SessionRow = UserRow & { csrf_token: string; expires_at: number };
 
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 const passwordBytes = (password: string) => Buffer.byteLength(password, 'utf8');
+export const passwordError = (password: string) => password.length < 12 ? 'Use at least 12 characters for your password.'
+  : passwordBytes(password) > 256 ? 'Password is too long.' : null;
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 export const validateRegistration = (input: { email: string; displayName: string; password: string }) => {
   const email = normalizeEmail(input.email), displayName = input.displayName.trim();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return { error: 'Enter a valid email address.' } as const;
   if (displayName.length < 2 || displayName.length > 80) return { error: 'Your name must be between 2 and 80 characters.' } as const;
-  if (input.password.length < 12) return { error: 'Use at least 12 characters for your password.' } as const;
-  if (passwordBytes(input.password) > 256) return { error: 'Password is too long.' } as const;
+  const error = passwordError(input.password);
+  if (error) return { error } as const;
   return { email, displayName, password: input.password } as const;
 };
 
@@ -55,7 +58,8 @@ export const hashPassword = async (password: string) => {
   return `scrypt$${SCRYPT_COST}$${SCRYPT_BLOCK_SIZE}$${SCRYPT_PARALLELISM}$${salt.toString('base64url')}$${derived.toString('base64url')}`;
 };
 
-const verifyPassword = async (password: string, encoded?: string) => {
+export const verifyPassword = async (password: string, encoded?: string) => {
+  if (passwordBytes(password) > 256) return false;
   if (!encoded) { await derivePassword(password, DUMMY_SALT); return false; }
   const [algorithm, cost, blockSize, parallelism, saltText, hashText] = encoded.split('$');
   if (algorithm !== 'scrypt' || !saltText || !hashText) { await derivePassword(password, DUMMY_SALT); return false; }
@@ -123,9 +127,14 @@ export const destroySession = (cookies: AstroCookies) => {
 export const isSameOrigin = (request: Request) => {
   const source = request.headers.get('origin') ?? request.headers.get('referer');
   if (!source) return false;
-  try { return new URL(source).origin === new URL(request.url).origin; } catch { return false; }
+  // Browsers serialize Origin as "null" on forms with Referrer-Policy: no-referrer.
+  // Fetch Metadata is browser-controlled and still identifies a same-origin form.
+  if (source === 'null') return request.headers.get('sec-fetch-site') === 'same-origin';
+  try { return new URL(source).origin === (process.env.IKO_PUBLIC_URL ? publicOrigin() : new URL(request.url).origin); } catch { return false; }
 };
 
-export const verifyCsrf = (request: Request, session: AuthSession | null, submitted: unknown) =>
-  !!session && isSameOrigin(request) && typeof submitted === 'string' && submitted.length === session.csrfToken.length
-  && timingSafeEqual(Buffer.from(submitted), Buffer.from(session.csrfToken));
+export const verifyCsrf = (request: Request, session: AuthSession | null, submitted: unknown) => {
+  if (!session || !isSameOrigin(request) || typeof submitted !== 'string') return false;
+  const actual = Buffer.from(submitted), expected = Buffer.from(session.csrfToken);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+};

@@ -13,6 +13,13 @@ export function restoreDatabase(source, target) {
   // Restore only to a new path; never overwrite an active database or its WAL.
   copyFileSync(source, target, constants.COPYFILE_EXCL);
   chmodSync(target, 0o600);
+  // A restore must not revive revoked device sessions or previously consumed reset links.
+  const restored = new DatabaseSync(target);
+  try {
+    restored.exec('BEGIN IMMEDIATE; DELETE FROM sessions;');
+    if (restored.prepare("SELECT name FROM sqlite_schema WHERE name = 'password_resets'").get()) restored.exec('DELETE FROM password_resets');
+    restored.exec('COMMIT');
+  } finally { restored.close(); }
 }
 if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.dirname, 'restore-database.mjs')) {
   if (process.argv.length !== 4) throw new Error('Usage: node scripts/restore-database.mjs BACKUP NEW_DATABASE_PATH');

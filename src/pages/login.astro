@@ -2,6 +2,8 @@
 import { allowAuthAttempt, authenticateUser, createSession, isSameOrigin } from '../server/auth';
 import '../styles/account.css';
 import { buttonVariants } from '../components/ui/button';
+import { authClientAddress } from '../server/requestSecurity';
+import { readForm } from '../server/http';
 
 let error = '';
 const requestedNext = Astro.url.searchParams.get('next') ?? '/app/';
@@ -9,14 +11,14 @@ const nextPath = requestedNext.startsWith('/app/') || requestedNext === '/app' ?
 let email = '';
 
 if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
+  const form = await readForm(Astro.request);
   email = String(form.get('email') ?? '');
   const password = String(form.get('password') ?? '');
   const submittedNext = String(form.get('next') ?? '/app/');
   const safeNext = submittedNext.startsWith('/app/') || submittedNext === '/app' ? submittedNext : '/app/';
   if (!isSameOrigin(Astro.request)) error = 'The request could not be verified. Please try again.';
   else {
-    const retryAfter = allowAuthAttempt(Astro.clientAddress);
+    const retryAfter = allowAuthAttempt(authClientAddress(Astro.request, Astro.clientAddress));
     if (retryAfter) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retryAfter) } });
     const user = await authenticateUser(email, password);
     if (user) { createSession(user.id, Astro.cookies); return Astro.redirect(safeNext, 303); }
@@ -40,13 +42,16 @@ if (Astro.request.method === 'POST') {
       <section class="auth-card">
         <header><h1>Sign in</h1><p>Welcome back. Open your workspace to continue.</p></header>
         {error && <div class="auth-error" role="alert">{error}</div>}
+        {Astro.url.searchParams.has('password-changed') && <p role="status">Password updated. Sign in again on each device.</p>}
+        {Astro.url.searchParams.has('signed-out') && <p role="status">All devices have been signed out.</p>}
+        {Astro.url.searchParams.has('deleted') && <p role="status">This account has been deleted.</p>}
         <form method="post">
           <input type="hidden" name="next" value={nextPath} />
           <label>Email address<input class="form-input" type="email" name="email" value={email} autocomplete="email" maxlength="254" required autofocus /></label>
           <label>Password<input class="form-input" type="password" name="password" autocomplete="current-password" maxlength="256" required /></label>
           <button data-slot="button" class={buttonVariants()} type="submit">Sign in</button>
         </form>
-        <footer>New to Iko Connect? <a href="/register/">Create an account</a></footer>
+        <footer><a href="/forgot-password/">Forgot your password?</a><p>New to Iko Connect? <a href="/register/">Create an account</a></p></footer>
       </section>
       <p class="auth-note">Your projects are private to your account.</p>
     </main>

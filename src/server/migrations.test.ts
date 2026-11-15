@@ -38,6 +38,8 @@ describe('database upgrades and recovery', () => {
       db.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, 1, 7, 2, 1, 1)').run('project','user','Title',document);
       db.prepare('INSERT INTO user_libraries VALUES (?, ?, 4, 1)').run('user','{"presets":[]}');
       db.prepare('INSERT INTO project_shares VALUES (?, ?, 0)').run('project', 'test-only-view-token');
+      db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, 1)').run('old-session', 'user', 'old-csrf', Date.now()+60_000);
+      db.prepare('INSERT INTO password_resets VALUES (?, ?, ?, 1)').run('old-reset-hash', 'user', Date.now()+60_000);
       const backup = backupDatabase(source,join(directory,'backups'),2);
       restoreDatabase(backup,restored); expect(() => restoreDatabase(backup,restored)).toThrow();
       db.close(); db = new DatabaseSync(restored); migrateDatabase(db);
@@ -45,6 +47,8 @@ describe('database upgrades and recovery', () => {
       expect(db.prepare('SELECT document FROM projects').get()?.document).toBe(document);
       expect(db.prepare('SELECT revision FROM user_libraries').get()?.revision).toBe(4);
       expect(db.prepare('SELECT token FROM project_shares').get()?.token).toBe('test-only-view-token');
+      expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()?.n).toBe(0);
+      expect(db.prepare('SELECT COUNT(*) AS n FROM password_resets').get()?.n).toBe(0);
       expect(db.prepare('SELECT email FROM users').get()?.email).toBe('private@example.test');
     } finally { db.close(); rmSync(directory,{recursive:true,force:true}); }
   });

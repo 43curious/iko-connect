@@ -2,6 +2,8 @@
 import { allowAuthAttempt, createSession, createUser, isSameOrigin } from '../server/auth';
 import '../styles/account.css';
 import { buttonVariants } from '../components/ui/button';
+import { authClientAddress } from '../server/requestSecurity';
+import { readForm } from '../server/http';
 
 let error = '';
 const requestedNext = Astro.url.searchParams.get('next') ?? '/app/';
@@ -9,14 +11,14 @@ const nextPath = requestedNext.startsWith('/app/') || requestedNext === '/app' ?
 let email = '', displayName = '';
 
 if (Astro.request.method === 'POST') {
-  const form = await Astro.request.formData();
+  const form = await readForm(Astro.request);
   email = String(form.get('email') ?? ''); displayName = String(form.get('displayName') ?? '');
   const password = String(form.get('password') ?? ''), confirmation = String(form.get('confirmation') ?? '');
   const submittedNext = String(form.get('next') ?? '/app/');
   const safeNext = submittedNext.startsWith('/app/') || submittedNext === '/app' ? submittedNext : '/app/';
   if (!isSameOrigin(Astro.request)) error = 'The request could not be verified. Please try again.';
   else {
-    const retryAfter = allowAuthAttempt(Astro.clientAddress);
+    const retryAfter = allowAuthAttempt(authClientAddress(Astro.request, Astro.clientAddress));
     if (retryAfter) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retryAfter) } });
   }
   if (!error && password !== confirmation) error = 'Passwords do not match.';

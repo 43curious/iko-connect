@@ -8,6 +8,63 @@ HTTPS. Preserve the original Host/Origin and configure the proxy's trusted clien
 address handling before allowing public signup. Do not run multiple app replicas
 against this SQLite volume, or put the database on network storage.
 
+## Recovery email and proxy setup
+
+Copy `.env.example` to `.env` for Docker Compose and replace the example values,
+or provide them through the Node server's runtime environment. For a direct Node
+deployment, `node --env-file=.env dist/server/entry.mjs` loads that file. Keep it
+private and out of Git. Plain HTTP development should leave `IKO_PUBLIC_URL`
+unset; recovery email requires an HTTPS origin.
+
+- `IKO_PUBLIC_URL`: the canonical HTTPS origin, e.g. `https://connect.example.com`,
+  with no credentials, path, query or fragment. It controls reset links and Origin
+  verification behind TLS termination; incoming Host headers cannot change it.
+- `SMTP_HOST`, `SMTP_PORT`: provider host and submission port (default 587).
+  Port 465 uses implicit TLS; other remote ports require STARTTLS and valid TLS
+  certificates. Only loopback SMTP may run without TLS, for the test mail server
+  or a local relay.
+- `SMTP_FROM`: a sender address verified with your mail provider.
+- `SMTP_USER`, `SMTP_PASSWORD`: the provider's submission credentials, supplied
+  together. They may both be empty for a trusted local relay.
+- `IKO_TRUST_PROXY=true`: opt in only if the app is reachable exclusively through
+  a proxy that **overwrites** `X-Real-IP` with the actual peer address. Keep the
+  backend bound to localhost, as Compose does. Arbitrary client-supplied forwarded
+  addresses must never reach the application unchanged. Without this opt-in,
+  authentication limits use the adapter's client address.
+
+For example, inside an existing Nginx HTTPS server's `location /` block:
+
+```nginx
+proxy_pass http://127.0.0.1:4321;
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For "";
+proxy_set_header X-Forwarded-Host "";
+proxy_set_header X-Forwarded-Proto $scheme;
+client_max_body_size 3m;
+```
+
+The [Nginx header reference](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)
+describes overwriting and suppressing headers. `GET /api/health` reports
+`passwordRecovery: "configured"` when configuration is complete, or `"unavailable"`
+otherwise. This validates configuration, not connectivity or delivery. Before
+accepting signups, request a reset for a controlled account through the public
+HTTPS origin, verify actual delivery and expiry, then sign in with the replacement
+password. Set the provider's required sender/domain records and review delivery
+logs without recording reset links. The [SMTP transport documentation](https://nodemailer.com/smtp)
+describes TLS and provider options. Authentication/reset forms are bounded to
+16 KiB before scrypt.
+
+Recovery requests allow 10 per client IP per 15 minutes and 3 emails per address
+per hour. They never block ordinary sign-in or reveal whether an account exists.
+SMTP work runs asynchronously with at most 10 concurrent deliveries and three
+attempts per reset message. Metrics include `recovery_mail_sent`,
+`recovery_mail_retries`, and `recovery_mail_failures`; alert on failures. Delivery
+jobs are in memory, so a restart during sending may require another request.
+Do not enable SMTP protocol/debug logs, which can expose reset links and account
+addresses. The browser test server captures SMTP locally and deliberately rejects
+the first message to test retries; it never delivers to the internet.
+
 Set `IKO_MONITOR_TOKEN` to a random secret in deployment environment configuration.
 `GET /api/health` returns 200 only when a rolled-back database write succeeds, and
 503 on lock/storage failures. `GET /api/metrics` requires `Authorization: Bearer`
@@ -37,17 +94,34 @@ snapshots to independent encrypted storage; the local volume alone cannot protec
 against host loss. Off-host transfer credentials belong in deployment tooling.
 
 Run `node scripts/restore-database.mjs BACKUP NEW_DATABASE_PATH`. It validates the
-snapshot and refuses to overwrite an existing path. Stop the app, restore to a
+snapshot, refuses to overwrite an existing path, and discards all restored device
+sessions and password-reset tokens. Stop the app, restore to a
 fresh persistent path, set `IKO_DATABASE_PATH` to it, and restart. Check health,
 login, project revisions, private presets, connector IDs and manual bends before
 accepting traffic. Keep the old database until the verification succeeds. A
 restore drill runs in unit tests against a live WAL database and fresh path.
+
+Account deletion removes live account data immediately, with dependent project
+links, libraries, sessions and resets deleted by foreign-key cascades. The UI
+explains that downloaded/local copies and retained backups are separate. Publish
+the deployment's backup retention policy (Compose defaults to 14 daily snapshots).
+Keep an access-controlled operational record of deletion requests until the last
+affected backup expires. Before making an older restore live, reapply deletions
+made since the snapshot and account for credentials changed since that snapshot;
+the restore CLI's session/reset purge alone cannot reconstruct later deletions or
+password changes. Retained backups must not silently revive deleted accounts.
 
 Database upgrades are tracked in `schema_migrations`, applied transactionally, and
 safe to rerun. Existing databases are adopted without dropping data. A newer
 unknown schema fails startup; restore a pre-upgrade backup for rollback. Project
 and export document version 0 migrates to 1 while retaining IDs and manual bends;
 future versions are rejected instead of being interpreted silently.
+
+Schema version 4 adds hashed password-reset tokens with a 30-minute lifetime.
+Password replacement and revocation of all sessions/reset links commit in one
+transaction. A reset email is not a login session; users sign in normally after
+resetting. Reset-token paths are redacted in request logs and served with
+`no-store`, `no-referrer`, and no-index headers.
 
 Schema version 3 adds owner-controlled read-only project links. Existing projects
 remain private. Link tokens are stored in the database and included in backups;

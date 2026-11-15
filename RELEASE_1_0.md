@@ -1,6 +1,6 @@
 # Iko Connect: path to 1.0
 
-The first six issues are implemented in the repository. Deployment activation,
+The eight issues below are implemented in the repository. Deployment activation,
 external alert destinations, off-host backups, and a reference-device performance
 run still belong to the release process. See [OPERATIONS.md](OPERATIONS.md) for
 commands and deployment configuration.
@@ -54,30 +54,38 @@ commands and deployment configuration.
    Health, real lock contention, disk-full rollback and restart/restore are tested.
    Docker and operations instructions include health and stale-backup checks.
 
-## Remaining public 1.0 gates
+7. **Account recovery and deletion.** Configurable SMTP sends 256-bit, hashed,
+   expiring, single-use reset links with uniform responses and IP/email limits.
+   Sending happens outside the response and retries transient failures. Password
+   replacement invalidates all sessions and outstanding resets atomically. Account
+   settings support password changes, sign-out-all, and deletion with current
+   password, CSRF and a typed confirmation. Deletion cascades to projects, view
+   links, libraries, sessions and resets, clears known browser caches, and notifies
+   open tabs to stop saving. Tests cover expiry, replay, concurrent consumption,
+   cross-account preservation, SMTP retry, proxy rate limits, the complete browser
+   lifecycle and backup token revocation. See [OPERATIONS.md](OPERATIONS.md) for
+   SMTP, trusted proxy, retention and restore configuration.
 
-7. **Finish account recovery for a public release.** Login, registration, secure
-   sessions, CSRF checks, and per-IP authentication throttling exist. Add password
-   reset, session revocation, and a clear account/data deletion flow. Verify
-   throttling behind the actual proxy and test expired sessions during editing.
-   **Done when:** users can regain access and leave the service without manual
-   database intervention. Public signup may also need email verification;
-   this depends on the intended release audience.
+8. **Mobile editing and browser acceptance.** Chromium, Firefox and WebKit
+   acceptance includes account and sharing flows. Phone/tablet Chromium/WebKit
+   emulation adds native taps for connections, bidirectional group moves, manual
+   bends, save/reopen, SVG export, JSON opening and read-only views. Chromium's
+   native multi-touch protocol verifies pan, pinch, drag cancellation,
+   pinch-during-drag, undo and endpoint reconnection. Touch devices start with a
+   collapsed sidebar, larger socket hit areas and accessible Undo/Redo. A second
+   finger cancels active edits before navigation; pointer cancellation rolls back
+   the active transaction. Existing routing goldens and topology tests still pass.
 
-8. **Stabilize editing and exports across browsers.** Cover Chromium, Firefox,
-   WebKit, keyboard-only use, and touch devices. Include direction changes,
-   bidirectional patch sockets, cable reconnection, bending, focus/fit, import,
-   read-only documents, and SVG export in the acceptance suite. Preserve the
-   chosen behavior: changing I/O direction reverses the cable while both ends
-   remain attached to the same ports, and existing cables do not block edits.
-   **Done when:** a representative installation can be created, saved, reopened,
-   edited, exported, and imported without losing topology or manual bends.
+## Deployment and physical-device release checks
 
-## Suggested sequence
-
-Activate persistent deployment storage, backups and external monitoring; run a
-restore drill and the performance harness on the intended reference device.
-Complete account recovery and the remaining editing/touch acceptance cases before
-a public 1.0 tag. Set the package version and publish release notes once those
-gates pass. Collaboration, a routing rewrite, WASM and switching databases remain
+Configure the canonical HTTPS origin, mail credentials, sender/domain records,
+proxy header replacement, persistent storage, backups and external monitoring.
+Test actual email delivery and rate limits through the deployed proxy, run a
+restore drill honoring post-snapshot deletions, and run the performance harness
+on the intended reference device. Automated emulation does not replace checking
+Safari/Chrome on the actual phones and tablets used for release, especially
+pinch gestures and OS file pickers/downloads. Decide whether the intended public
+signup audience also requires email verification; it is not part of these flows.
+Set the package version and publish release notes once these deployment/device
+checks pass. Collaboration, routing rewrites, WASM and a database switch remain
 later options rather than release prerequisites.

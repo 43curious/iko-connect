@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import database from '../../server/db';
 import { count } from '../../server/monitoring';
 import { json } from '../../server/http';
+import { recoveryMailConfig } from '../../server/recoveryMail';
 export const GET: APIRoute = () => {
   const started = performance.now();
   try {
@@ -11,7 +12,7 @@ export const GET: APIRoute = () => {
     database.exec('ROLLBACK');
     count('database_probes');
     if (performance.now() - started > 100) count('database_slow');
-    return json({ status: 'ready' });
+    return json({ status: 'ready', passwordRecovery: recoveryMailConfig() ? 'configured' : 'unavailable' });
   } catch {
     try { database.exec('ROLLBACK'); } catch { /* BEGIN may have failed. */ }
     count('database_unready'); return json({ status: 'unavailable' }, 503);

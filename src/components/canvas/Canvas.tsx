@@ -16,6 +16,8 @@ import type { CanvasData } from '../../store/canvasDocument';
 import { canvasDataFromState } from '../../store/canvasDocument';
 import { clearCloudDraft, readCloudDraft, writeCloudDraft } from '../../store/cloudDraft';
 import { createRevisionSaver } from '../../store/revisionSaver';
+import { listenForAccountDeletion } from '../../store/accountLifecycle';
+import { useCanvasTouch } from './touchGestures';
 import type { SaveNotice } from '../../store/revisionSaver';
 import { createGeometryIndex, createGraphIndex, resolveEdges } from '../../graph/indexes';
 import { cableCategory } from '../../graph/cableCategories';
@@ -53,6 +55,7 @@ type ProjectView = { title: string; document: CanvasData; automaticRouting: bool
 
 export default function Canvas({ project, view }: { project?: CloudProject; view?: ProjectView }) {
   const svgRef = useRef<SVGSVGElement>(null);
+  const [touchTargets] = useState(() => window.matchMedia('(pointer: coarse)').matches);
   const [canvasSize, setCanvasSize] = useState({width:0,height:0});
   const [exportAll, setExportAll] = useState(false);
   const cableBoundsRef = useRef<Rect | undefined>(undefined);
@@ -111,6 +114,11 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const saveState = saveNotice.state;
   const projectSaver = useRef<ReturnType<typeof createRevisionSaver<CanvasData>> | null>(null);
   const discardDraft = useRef(false);
+  useEffect(() => {
+    if (!project) return;
+    const accountId = document.querySelector<HTMLMetaElement>('meta[name="iko-account"]')?.content;
+    if (accountId) return listenForAccountDeletion(accountId, () => { discardDraft.current = true; projectSaver.current?.dispose(); });
+  }, [project]);
   const [copyNotice, setCopyNotice] = useState('');
   const graphIndex = useMemo(() => createGraphIndex(s.nodes), [s.nodes]);
   const geometryIndex = useMemo(() => {
@@ -139,6 +147,10 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     if (draftFrame.current) cancelAnimationFrame(draftFrame.current);
     draftFrame.current = 0; draftPending.current = null; draftRef.current = null; setDraft(null);
   }, []);
+  const cancelTouchEditing = useCallback(() => {
+    gestureCancel.current?.(); clearDraft(); setConnection(null); setRouteEdit(idleRouteEdit);
+  }, [clearDraft]);
+  useCanvasTouch(svgRef, readOnly, cancelTouchEditing, routeEdit.adding);
 
   useEffect(() => {
     const client = new RoutingWorkerClient({
@@ -509,7 +521,8 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     const stop = (ev: PointerEvent) => {
       if (frame) cancelAnimationFrame(frame);
       apply();
-      useCanvasStore.getState().commitTransaction();
+      if (ev.type === 'pointercancel') useCanvasStore.getState().cancelTransaction();
+      else useCanvasStore.getState().commitTransaction();
       g.releasePointerCapture(ev.pointerId); g.onpointermove = null; g.onpointerup = null; g.onpointercancel = null;
     };
     g.setPointerCapture(e.pointerId);
@@ -834,7 +847,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
           const route = !automaticRouting && routeEdit.draft && item.edge.id === s.selectedEdgeId ? guideRoute : edgeRoutes.get(item.edge.id);
           return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? []} onCableDown={cableDown} />;
         })}</g>
-        <g className="device-layer">{visibleNodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
+        <g className="device-layer">{visibleNodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} touchTargets={touchTargets} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
         {cableSelectionBox && <rect className="cable-selection-box" {...{ x: cableSelectionBox.x, y: cableSelectionBox.y, width: cableSelectionBox.w, height: cableSelectionBox.h }} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
         {!readOnly && <g className="cable-reconnect-handles">{resolvedEdges.filter(item => selectedCables.has(item.edge.id)).flatMap(item => (['source', 'target'] as const).map(end => <circle key={`${item.edge.id}-${end}`} className="cable-end" data-node-id={end === 'source' ? item.sourceNode.id : item.targetNode.id} data-port-id={end === 'source' ? item.sourcePort.id : item.targetPort.id} cx={item[end].x} cy={item[end].y} r={12 / s.viewport.zoom} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Reconnect ${end} of ${item.edge.label || item.sourcePort.label}`} onPointerDown={event => startReplug(s.selectedEdgeIds, end, event)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); startReplug(s.selectedEdgeIds, end); } }} />))}</g>}
         {replug && <g className="cable-reconnect-preview" pointerEvents="none">{routeInputs.filter(input => draggingCables.has(input.id)).map(input => {

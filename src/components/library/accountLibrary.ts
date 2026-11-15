@@ -63,6 +63,7 @@ export function initializeAccountLibrary(): Promise<void> {
     window.addEventListener('online', () => saver?.retry());
     document.addEventListener('visibilitychange', () => { if (document.hidden) { saver?.checkpoint(); void saver?.flush(); } });
     window.addEventListener('pagehide', () => saver?.checkpoint());
+    window.addEventListener('iko-account-deleted', () => saver?.dispose());
   })();
 }
 export const retryLibrary = () => saver?.retry();

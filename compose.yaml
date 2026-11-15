@@ -8,6 +8,13 @@ services:
     environment:
       IKO_DATABASE_PATH: /data/iko-connect.sqlite
       IKO_MONITOR_TOKEN: ${IKO_MONITOR_TOKEN:-}
+      IKO_PUBLIC_URL: ${IKO_PUBLIC_URL:-}
+      IKO_TRUST_PROXY: ${IKO_TRUST_PROXY:-false}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     volumes:
       - database:/data
   backups:

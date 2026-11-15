@@ -60,6 +60,7 @@ interface CanvasState {
   setPortLayer: (layer: number) => void;
   beginTransaction: () => void;
   commitTransaction: () => void;
+  cancelTransaction: () => void;
   addSpace: (name: string) => void;
   updateSpace: (name: string, updates: Partial<Space>) => void;
   moveSpace: (name: string, dx: number, dy: number) => void;
@@ -553,6 +554,8 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const changed = snapshotChanged(s.transaction, snap(s));
     return changed ? { transaction: null, past: [...s.past.slice(-49), s.transaction], future: [] } : { transaction: null };
   }),
+  cancelTransaction: () => set(s => s.transaction ? { ...s.transaction, transaction: null, draggingNodeId: null,
+    geometryRevision: s.geometryRevision + Number(geometryChanged(s, s.transaction)) } : s),
   addSpace: name => set(s => name.trim() && !s.spaces.some(x => x.name === name.trim()) ? { ...withHistory(s), spaces: [...s.spaces, { name: name.trim(), color: '#c7d2fe' }] } : s),
   updateSpace: (name, updates) => set(s => {
     const current = s.spaces.find(space => space.name === name);

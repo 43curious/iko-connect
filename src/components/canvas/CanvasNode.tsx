@@ -11,6 +11,7 @@ type Props = {
   selected: boolean;
   highlightColor?: string;
   readOnly?: boolean;
+  touchTargets?: boolean;
   reconnecting?: boolean;
   connection?: { nodeId: string; port: Port };
   onPortDown: (node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => void;
@@ -18,7 +19,7 @@ type Props = {
   onPortClick: (node: Node, port: Port) => void;
 };
 
-function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, reconnecting = false, connection, onPortDown, onPortUp, onPortClick }: Props) {
+function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, onPortDown, onPortUp, onPortClick }: Props) {
   const updateNode = useCanvasStore(s => s.updateNode);
   const selectNode = useCanvasStore(s => s.selectNode);
   const setDraggingNode = useCanvasStore(s => s.setDraggingNode);
@@ -38,7 +39,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
   const label = (p: Port) => portLayer ? (p.aliases?.[portLayer - 1] || p.label) : p.label;
 
   const startDrag = (e: React.PointerEvent<SVGGraphicsElement>) => {
-    if (readOnly) return;
+    if (readOnly || e.button !== 0 || !e.isPrimary) return;
     e.stopPropagation();
     if (reconnecting) return;
     if (e.shiftKey) return selectNode(node.id, true);
@@ -57,9 +58,11 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
     let frame = 0, pending: XY | undefined;
     const stop = (ev: PointerEvent) => {
       if (frame) cancelAnimationFrame(frame);
-      finishNodeDrag(dragged.id, pending);
+      if (ev.type === 'pointercancel') useCanvasStore.getState().cancelTransaction();
+      else finishNodeDrag(dragged.id, pending);
       pending = undefined;
-      header.releasePointerCapture(ev.pointerId); header.onpointermove = null; header.onpointerup = null; header.onpointercancel = null;
+      if (header.hasPointerCapture(ev.pointerId)) header.releasePointerCapture(ev.pointerId);
+      header.onpointermove = null; header.onpointerup = null; header.onpointercancel = null;
     };
     header.setPointerCapture(e.pointerId);
     header.onpointermove = ev => {
@@ -74,7 +77,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
   const dot = (port: Port, x: number, y: number) => {
     const active = connection?.nodeId === node.id && connection.port.id === port.id;
     const connectionState = !connection ? undefined : active ? 'active' : portsAreCompatible(connection.port, port) ? 'compatible' : 'incompatible';
-    return <ConnectionDot port={port} x={x} y={y} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
+    return <ConnectionDot port={port} x={x} y={y} touchTarget={touchTargets && !readOnly} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
   };
 
   const ethernetRail = (ports: Port[]) => {

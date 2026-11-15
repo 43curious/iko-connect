@@ -1,13 +1,13 @@
 ---
 import type { AuthSession } from '../server/auth';
-import { FolderOpen, Library, ArrowLeft, LogOut } from 'lucide-react';
+import { FolderOpen, Library, ArrowLeft, LogOut, Settings } from 'lucide-react';
 import { buttonVariants } from './ui/button';
 import '../styles/design-system.css';
 import '../styles/workspace.css';
 import '../styles/dashboard.css';
-interface Props { title: string; section: 'projects' | 'library'; session: AuthSession; returnTo?: string; }
+interface Props { title: string; section: 'projects' | 'library' | 'account'; session: AuthSession; returnTo?: string; }
 const { title, section, session, returnTo } = Astro.props;
-const mainId = section === 'projects' ? 'projects' : 'library';
+const mainId = section;
 const initials = session.user.displayName.split(/\s+/).map(part => part[0]).join('').slice(0, 2).toUpperCase();
 ---
 <!doctype html>
@@ -17,7 +17,7 @@ const initials = session.user.displayName.split(/\s+/).map(part => part[0]).join
     <a class="skip-link" href={`#${mainId}`}>Skip to content</a>
     <header class="dashboard-header">
       <a class="ui-brand" href="/"><span class="ui-mark" aria-hidden="true"><i></i><i></i><i></i></span>Iko Connect</a>
-      <span class="header-location">Workspace <span aria-hidden="true">/</span> {section === 'projects' ? 'Projects' : 'Library'}</span>
+      <span class="header-location">Workspace <span aria-hidden="true">/</span> {section === 'projects' ? 'Projects' : section === 'library' ? 'Library' : 'Account'}</span>
       <div class="account-menu">
         {returnTo && <a class={buttonVariants({ variant: 'outline', size: 'sm' })} href={returnTo}><ArrowLeft size={14} />{returnTo === '/app/' ? 'Projects' : 'Back to project'}</a>}
         <span class="avatar" title={session.user.displayName}>{initials}</span>
@@ -28,10 +28,15 @@ const initials = session.user.displayName.split(/\s+/).map(part => part[0]).join
     <div class="workspace-layout">
       <aside class="workspace-sidebar" aria-label="Workspace">
         <p class="sidebar-label">Workspace</p>
-        <nav aria-label="Workspace navigation"><a href="/app/" aria-current={section === 'projects' ? 'page' : undefined}><FolderOpen size={16} />Projects</a><a href="/app/library/" aria-current={section === 'library' ? 'page' : undefined}><Library size={16} />Component library</a></nav>
-        <div class="sidebar-note"><b>Personal workspace</b><p>Projects are private to your account.</p></div>
+        <nav aria-label="Workspace navigation"><a href="/app/" aria-current={section === 'projects' ? 'page' : undefined}><FolderOpen size={16} />Projects</a><a href="/app/library/" aria-current={section === 'library' ? 'page' : undefined}><Library size={16} />Component library</a><a href="/app/account/" aria-current={section === 'account' ? 'page' : undefined}><Settings size={16} />Account</a></nav>
+        <div class="sidebar-note"><b>Personal workspace</b><p>Projects are private unless you create a view link.</p></div>
       </aside>
       <main class="dashboard-shell" id={mainId}><slot /></main>
     </div>
   </body>
 </html>
+<script>
+  import { listenForAccountDeletion } from '../store/accountLifecycle';
+  const account = document.querySelector<HTMLMetaElement>('meta[name="iko-account"]')?.content;
+  if (account) listenForAccountDeletion(account);
+</script>

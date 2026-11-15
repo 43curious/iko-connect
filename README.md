@@ -19,7 +19,7 @@ Development uses a local SQLite database at `.data/iko-connect.sqlite`. Override
 Use Node 24 or newer. [OPERATIONS.md](OPERATIONS.md) covers persistent Docker
 deployment, scheduled SQLite backups, restoring to a fresh path, health checks
 and private metrics. Database migrations apply transactionally at startup.
-The first six release issues are implemented; remaining public-release gates are
+The eight release issues are implemented; deployment and device checks are
 tracked in [RELEASE_1_0.md](RELEASE_1_0.md).
 
 Autosave retries temporary failures and preserves revision conflicts as local
@@ -38,6 +38,48 @@ Routes:
 - `/app/[id]/` — project editor
 - `/app/library/` — reusable components and category organization
 - `/view/[token]/` — read-only project link, available without an account
+- `/forgot-password/` — request a password reset by email
+- `/reset-password/[token]/` — choose a new password using an expiring link
+- `/app/account/` — password, device sessions, and account deletion
+
+## Account recovery and deletion
+
+**Forgot your password?** on the sign-in page sends a single-use reset link that
+expires after 30 minutes. Resetting or changing a password signs out every device
+and invalidates all outstanding reset links. Reset requests give the same response
+for existing and unknown addresses and are limited by client IP and email address.
+Delivery uses SMTP, runs outside the request, and retries temporary failures.
+Configure the variables in [.env.example](.env.example) before enabling recovery
+on a deployment; [OPERATIONS.md](OPERATIONS.md) covers mail and proxy setup.
+
+**Account** in the workspace lets users change their password, sign out every
+device, or delete their account. Sensitive actions require their current password
+and CSRF verification. Deletion also requires typing **DELETE** and removes all
+projects, shared links, component libraries, reset links, and device sessions.
+Known account drafts/caches in the current browser are cleared, and open tabs
+stop saving and sign out. Other accounts' browser data is preserved. Downloaded
+copies, other browsers' local copies, and retained backups are separate; operators
+must honor deletion requests when restoring an older backup. Restores discard
+device sessions and reset links so revoked sessions/links cannot be revived.
+
+## Touch controls and acceptance
+
+Drag blank canvas with one finger to pan; pinch with two fingers to zoom around
+their center. A second finger cancels an in-progress edit before navigation.
+Drag component headers to move them, and use Undo/Redo in the header. Tap a source
+port and then a destination port to connect them. Tap a cable to inspect it, use
+**Add bend** and tap free canvas to place a bend, or drag its endpoint handle to
+reconnect it. Port-group **Actions** move groups between columns without dragging.
+The sidebar starts collapsed on touch devices, ports have larger hit areas, and
+read-only views allow navigation without changing project data.
+
+`npm run test:browser` includes phone/tablet emulation in Chromium and WebKit as
+well as the three desktop engines. Native taps cover ports, group moves,
+bidirectionality, bends, saved/reopened topology, full SVG export, JSON opening,
+viewer restrictions, and recovery forms. Chromium's native touch protocol also
+checks pans, pinches, drag cancellation, pinch-during-drag, undo, and endpoint
+reconnection. These are emulated-device checks; verify the same flows on the
+physical phones/tablets used for the release.
 
 ## Read-only project links
 

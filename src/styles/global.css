@@ -185,6 +185,12 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-beha
 .edge:focus-visible path:nth-of-type(3) { stroke: #2563eb; stroke-width: 4; }
 foreignObject input { height: 22px; margin: 0; border: 0; border-radius: 0; padding: 0 4px; }
 .editor-loading { display: grid; min-height: 100dvh; place-items: center; color: var(--muted-foreground); font-size: 14px; }
+@media (pointer: coarse) {
+  .zoom-controls button, .sidebar-toggle, .route-editor-actions button { min-width: 44px; min-height: 44px; }
+  .project-bar .history-controls { display: flex; }
+  .side-stack.sidebar-collapsed { width: 56px; }
+  .app .toolbar input, .app .toolbar select, .app .toolbar textarea { font-size: 16px; }
+}
 @media (max-width: 900px) { .diagram-count { display: none; } .save-status { margin-left: auto; } }
 @media (max-width: 560px) {
   .project-bar { gap: 8px; padding-inline: 8px; }

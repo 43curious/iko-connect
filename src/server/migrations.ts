@@ -53,6 +53,14 @@ export const migrations: Migration[] = [
  token TEXT NOT NULL UNIQUE,
  automatic_routing INTEGER NOT NULL CHECK (automatic_routing IN (0, 1))
 ) STRICT;` },
+{ version: 4, sql: `CREATE TABLE password_resets (
+ token_hash TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL,
+ created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX password_resets_user ON password_resets(user_id);
+CREATE INDEX password_resets_expiry ON password_resets(expires_at);` },
 ];
 
 /** Adopt legacy databases and apply each upgrade atomically. Unknown future schemas fail closed. */

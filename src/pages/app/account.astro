@@ -1,0 +1,68 @@
+---
+import WorkspaceShell from '../../components/WorkspaceShell.astro';
+import AccountLayout from '../../components/AccountLayout.astro';
+import { allowAuthAttempt, destroySession, verifyCsrf } from '../../server/auth';
+import { changePassword, deleteAccount, revokeAccountSessions } from '../../server/accounts';
+import { notifyPasswordChanged } from '../../server/recoveryMail';
+import { listProjects } from '../../server/projects';
+import { readForm } from '../../server/http';
+import database from '../../server/db';
+import { buttonVariants } from '../../components/ui/button';
+import '../../styles/account-settings.css';
+
+const session = Astro.locals.session!;
+let error = '', deleted: { accountId: string; projectIds: string[] } | null = null;
+if (Astro.request.method === 'POST') {
+  const form = await readForm(Astro.request);
+  if (!verifyCsrf(Astro.request, session, form.get('csrf'))) return new Response('Request verification failed.', { status: 403 });
+  const retry = allowAuthAttempt(`account:${session.user.id}`);
+  if (retry) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retry) } });
+  const action = form.get('action'), password = form.get('currentPassword') ?? '';
+  if (action === 'change-password') {
+    if (form.get('password') !== form.get('confirmation')) error = 'Passwords do not match.';
+    else {
+      const result = await changePassword(session.user.id, password, form.get('password') ?? '');
+      if ('error' in result) error = result.error;
+      else { destroySession(Astro.cookies); notifyPasswordChanged(result.user.email); return Astro.redirect('/login/?password-changed=1', 303); }
+    }
+  } else if (action === 'revoke-sessions') {
+    if (!await revokeAccountSessions(session.user.id, password)) error = 'Current password is incorrect.';
+    else { destroySession(Astro.cookies); return Astro.redirect('/login/?signed-out=1', 303); }
+  } else if (action === 'delete-account') {
+    if (form.get('confirmation') !== 'DELETE') error = 'Type DELETE to confirm account deletion.';
+    else {
+      const projectIds = listProjects(session.user.id).map(project => project.id);
+      if (!await deleteAccount(session.user.id, password)) error = 'Current password is incorrect or your account changed. Please retry.';
+      else { destroySession(Astro.cookies); deleted = { accountId: session.user.id, projectIds }; }
+    }
+  } else return new Response('Unknown account action.', { status: 400 });
+  if (error) Astro.response.status = 400;
+}
+const sessionCount = deleted ? 0 : (database.prepare('SELECT COUNT(*) AS count FROM sessions WHERE user_id = ? AND expires_at > ?').get(session.user.id, Date.now()) as { count: number }).count;
+---
+{deleted ? <AccountLayout title="Account deleted"><header><h1>Account deleted</h1></header><p role="status">Your account, projects, shared links, component library, and sessions have been removed.</p><p>Downloaded copies, data on other browsers, and retained backups are separate. See the site’s backup retention policy.</p><a class={buttonVariants()} href="/">Back to home</a><div data-account-deleted={JSON.stringify(deleted)} /></AccountLayout>
+  : <WorkspaceShell title="Account settings" section="account" session={session}>
+    <section class="dashboard-intro"><div><p class="ui-eyebrow">Workspace / Account</p><h1>Account settings</h1><p>{session.user.email}</p></div></section>
+    {error && <div class="auth-error" role="alert">{error}</div>}
+    <div class="account-settings">
+      <section class="ui-panel account-panel" aria-labelledby="password-heading"><h2 id="password-heading">Change password</h2><p>Changing your password signs out every device and cancels outstanding reset links.</p>
+        <form method="post"><input type="hidden" name="csrf" value={session.csrfToken} /><input type="hidden" name="action" value="change-password" />
+          <label>Current password<input class="form-input" type="password" name="currentPassword" autocomplete="current-password" maxlength="256" required /></label>
+          <label>New password<input class="form-input" type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required /></label>
+          <label>Confirm new password<input class="form-input" type="password" name="confirmation" autocomplete="new-password" minlength="12" maxlength="256" required /></label>
+          <button class={buttonVariants()}>Change password</button>
+        </form>
+      </section>
+      <section class="ui-panel account-panel" aria-labelledby="sessions-heading"><h2 id="sessions-heading">Signed-in devices</h2><p>{sessionCount} active session{sessionCount === 1 ? '' : 's'}. Sign out every device, including this one.</p>
+        <form method="post"><input type="hidden" name="csrf" value={session.csrfToken} /><input type="hidden" name="action" value="revoke-sessions" /><label>Current password<input class="form-input" type="password" name="currentPassword" autocomplete="current-password" maxlength="256" required /></label><button class={buttonVariants({ variant: 'outline' })}>Sign out all devices</button></form>
+      </section>
+      <section class="ui-panel account-panel" aria-labelledby="deletion-heading"><h2 id="deletion-heading">Delete account</h2><p>Permanently delete your account, all projects, view links, and saved component library. This cannot be undone.</p><p>Download any projects from the editor’s Export tab and <a href="/app/library/">export your library</a> before continuing. Retained backups expire according to the site’s backup policy.</p>
+        <form method="post"><input type="hidden" name="csrf" value={session.csrfToken} /><input type="hidden" name="action" value="delete-account" /><label>Current password<input class="form-input" type="password" name="currentPassword" autocomplete="current-password" maxlength="256" required /></label><label>Type DELETE to confirm<input class="form-input" name="confirmation" autocomplete="off" pattern="DELETE" required /></label><button class={buttonVariants({ variant: 'destructive' })}>Delete my account</button></form>
+      </section>
+    </div>
+  </WorkspaceShell>}
+<script>
+  import { publishAccountDeletion } from '../../store/accountLifecycle';
+  const data = document.querySelector<HTMLElement>('[data-account-deleted]')?.dataset.accountDeleted;
+  if (data) publishAccountDeletion(JSON.parse(data));
+</script>
