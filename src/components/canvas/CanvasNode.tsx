@@ -95,7 +95,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
     </g>;
   };
 
-  return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={e => { e.stopPropagation(); if (!readOnly && !reconnecting) selectNode(node.id, e.shiftKey); }}>
+  return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={readOnly ? undefined : e => { e.stopPropagation(); if (!reconnecting) selectNode(node.id, e.shiftKey); }}>
     {highlightColor && <rect className="vlan-node-highlight" x={-7} y={-7} width={w + 14} height={h + 14} rx={9} fill={highlightColor} stroke={highlightColor} pointerEvents="none" />}
     {compact ? <>
       <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#e0e0e0'} strokeWidth={selected ? 2 : 1} filter="url(#nodeShadow)" />

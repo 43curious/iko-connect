@@ -2,7 +2,7 @@ import { flushSync } from 'react-dom';
 import { intersects, viewportBounds, pointBounds, mergeBounds } from './visibility';
 import type { Rect } from './geometry';
 import { reportClientEvent } from '../../store/clientEvents';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useCanvasStore } from '../../store/canvasStore';
 import type { Edge, Node, Port, XY } from '../../types/graph';
@@ -11,7 +11,6 @@ import CanvasNode from './CanvasNode';
 import { CABLE_LANE_SPACING, GRID, HALF_GRID, PORT_MARGIN, ROUTING_PITCH, nodeHeight, nodeWidth, pointsToSvgPath, portDirection, portPosition, orthogonalPathHitsRect, routeOrthogonalConnection, snapXY, straightPath, toWorld } from './geometry';
 import type { EdgeRouteInput, RoutedEdge } from './geometry';
 import { RoutingWorkerClient } from './routingWorkerClient';
-import FloatingToolbar from '../panels/FloatingToolbar';
 import type { CanvasDocument } from './share';
 import type { CanvasData } from '../../store/canvasDocument';
 import { canvasDataFromState } from '../../store/canvasDocument';
@@ -27,7 +26,7 @@ import { componentFocusViewport, historyShortcut, shouldStartCanvasPan } from '.
 import { SIGNAL_TYPES } from '../../nodes/NodeTypes';
 import { reconnectCables } from '../../graph/connections';
 import type { CableEnd } from '../../graph/connections';
-import { insertRouteWaypoint, moveRouteWaypoint, nearestRoutePoint, routeManualConnection, routeWaypoints, snapCablePoint } from './manualRouting';
+import { insertRouteWaypoint, ManualRouteCache, moveRouteWaypoint, nearestRoutePoint, routeManualConnection, routeWaypoints, snapCablePoint } from './manualRouting';
 import { Button, buttonVariants } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { NativeSelect, NativeSelectOption, NativeSelectOptGroup } from '../ui/native-select';
@@ -40,6 +39,7 @@ type Replug = { ids: string[]; end: CableEnd; to: XY; revision: number; nodeId?:
 type RouteEdit = { adding: boolean; bend: number | null; draft: XY[] | null };
 const idleRouteEdit: RouteEdit = { adding: false, bend: null, draft: null };
 const AUTOMATIC_ROUTING_KEY = 'iko-connect-automatic-routing';
+const FloatingToolbar = lazy(() => import('../panels/FloatingToolbar'));
 
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
 const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
@@ -49,8 +49,9 @@ const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
   && JSON.stringify(a.waypoints ?? []) === JSON.stringify(b.waypoints ?? []);
 
 type CloudProject = { id: string; title: string; document: CanvasData; revision: number; csrfToken: string; disableCulling?: boolean };
+type ProjectView = { title: string; document: CanvasData; automaticRouting: boolean };
 
-export default function Canvas({ project }: { project?: CloudProject }) {
+export default function Canvas({ project, view }: { project?: CloudProject; view?: ProjectView }) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [canvasSize, setCanvasSize] = useState({width:0,height:0});
   const [exportAll, setExportAll] = useState(false);
@@ -69,10 +70,11 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   const pasteCount = useRef(0);
   const routeCache = useRef(new Map<string, RoutedEdge>());
   const routeInputCache = useRef(new Map<string, EdgeRouteInput>());
+  const manualRouteCache = useRef(new ManualRouteCache());
   const routingClient = useRef<RoutingWorkerClient | null>(null);
   const geometryCache = useRef<GeometryIndex | undefined>(undefined);
   const fitAfterRouting = useRef(false);
-  const readOnlyRef = useRef(false);
+  const readOnlyRef = useRef(!!view);
   const wheelFrame = useRef(0);
   const focusFrame = useRef(0);
   const wheelPending = useRef<{ x: number; y: number; zoom: number } | null>(null);
@@ -91,15 +93,16 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   const [draft, setDraft] = useState<Draft>(null);
   const [connection, setConnection] = useState<Endpoint | null>(null);
   const [space, setSpace] = useState(false);
-  const [readOnly, setReadOnly] = useState(false);
+  const [readOnly, setReadOnly] = useState(!!view);
   const [routeVersion, setRouteVersion] = useState(0);
   const [routing, setRouting] = useState(false);
-  const [automaticRouting, setAutomaticRouting] = useState(false);
+  const [automaticRouting, setAutomaticRouting] = useState(view?.automaticRouting ?? false);
   const [cableHighlight, setCableHighlight] = useState<CableHighlight>(null);
   useEffect(() => {
+    if (view) return;
     try { setAutomaticRouting(localStorage.getItem(AUTOMATIC_ROUTING_KEY) === 'true'); }
     catch { /* Storage may be disabled; the toggle still works for this session. */ }
-  }, []);
+  }, [view]);
   const [routeEdit, setRouteEdit] = useState<RouteEdit>(idleRouteEdit);
   const [bendPreview, setBendPreview] = useState<XY | null>(null);
   useEffect(() => { setBendPreview(null); }, [routeEdit.adding, s.selectedEdgeId]);
@@ -165,6 +168,10 @@ export default function Canvas({ project }: { project?: CloudProject }) {
 
   useEffect(() => {
     const store = useCanvasStore.getState();
+    if (view) {
+      store.loadShared(view.document);
+      return;
+    }
     let blocked = false, recovered = false, revision = project?.revision ?? 0;
     if (project) {
       store.loadShared(project.document);
@@ -232,7 +239,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       window.removeEventListener('pagehide', checkpoint); window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pointerup', clearDraft);
     };
-  }, [clearDraft, project]);
+  }, [clearDraft, project, view]);
 
   const saveProjectCopy = async () => {
     if (!project) return;
@@ -370,7 +377,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   };
   const panStart = (e: React.PointerEvent<SVGSVGElement>) => {
     const insideGroup = !!(e.target as Element).closest('g');
-    if (!shouldStartCanvasPan(e.button, space, insideGroup)) {
+    if (!(readOnlyRef.current && e.button === 0) && !shouldStartCanvasPan(e.button, space, insideGroup)) {
       if (e.button === 0 && e.isPrimary && !insideGroup) selectCableBox(e);
       return;
     }
@@ -527,13 +534,15 @@ export default function Canvas({ project }: { project?: CloudProject }) {
         else if (state.selectedNodeId && !e.repeat) { e.preventDefault(); focusComponent(); }
         return;
       }
+      if (e.code === 'Space') setSpace(true);
       if (readOnlyRef.current) {
+        if (e.key === 'Delete' || e.key === 'Backspace' || historyShortcut(e.key, e.ctrlKey, e.metaKey, e.shiftKey)
+          || (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') e.preventDefault();
         if (e.key === 'Escape') { clearDraft(); setConnection(null); state.selectEdge(null); }
-        if ((e.ctrlKey || e.metaKey) && e.key === '0') state.setViewport({ ...state.viewport, zoom: 1 });
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') fit();
+        if ((e.ctrlKey || e.metaKey) && e.key === '0') { e.preventDefault(); state.setViewport({ ...state.viewport, zoom: 1 }); }
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); fit(); }
         return;
       }
-      if (e.code === 'Space') setSpace(true);
       if (e.key === 'Escape') { clearDraft(); setConnection(null); state.selectNode(null); }
       if (e.key === 'Delete' || e.key === 'Backspace') { if (state.selectedNodeId) state.deleteNode(state.selectedNodeId); if (state.selectedEdgeIds.length) state.deleteEdges(state.selectedEdgeIds); }
       const historyAction = historyShortcut(e.key, e.ctrlKey, e.metaKey, e.shiftKey);
@@ -583,12 +592,12 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   }, [s.geometryRevision, s.draggingNodeId, automaticRouting]);
 
   const edgeRoutes = useMemo(() => {
+    if (!automaticRouting) return manualRouteCache.current.route(routeInputs);
     const draggedNode = s.draggingNodeId ? graphIndex.nodeById.get(s.draggingNodeId) : undefined;
     return new Map(routeInputs.map(input => {
-      if (!automaticRouting) return [input.id, routeManualConnection(input)];
       const cached = sameRouteInput(routeInputCache.current.get(input.id), input) ? routeCache.current.get(input.id) : undefined;
       const attached = draggedNode && (input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id);
-      if (cached && !attached) return [input.id, { path: cached.path, points: cached.points }];
+      if (cached && !attached) return [input.id, cached];
       const points = routeOrthogonalConnection(input.source, input.target, {
         sourceSide: input.sourceSide, targetSide: input.targetSide,
         portMargin: PORT_MARGIN, waypoints: input.waypoints,
@@ -636,12 +645,13 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     } else setConnection({ node, port });
   }, [connection, finishReplug]);
 
-  const openDocument = (document: CanvasDocument, merge = false) => {
+  const openDocument = useCallback((document: CanvasDocument, merge = false) => {
+    if (view) return;
     if (merge && !document.readOnly) return useCanvasStore.getState().importCanvas(document.canvas);
     readOnlyRef.current = document.readOnly;
     setReadOnly(document.readOnly);
     useCanvasStore.getState().loadShared(document.canvas);
-  };
+  }, [view]);
   const selectedNodes = useMemo(() => new Set(s.selectedNodeIds), [s.selectedNodeIds]);
   const selectedCables = useMemo(() => new Set(s.selectedEdgeIds), [s.selectedEdgeIds]);
   const edgeBounds = useMemo(() => new Map(resolvedEdges.map(item => [item.edge.id, pointBounds(edgeRoutes.get(item.edge.id)?.points.length ? edgeRoutes.get(item.edge.id)!.points : [item.source,item.target])!])), [resolvedEdges,edgeRoutes]);
@@ -650,7 +660,7 @@ export default function Canvas({ project }: { project?: CloudProject }) {
   const culling = !project?.disableCulling && !exportAll && canvasSize.width > 0 && (s.nodes.length >= 100 || resolvedEdges.length >= 300);
   const visibleNodes = culling ? s.nodes.filter(node => selectedNodes.has(node.id) || s.selectedNodeId === node.id || intersects(geometryIndex.byNodeId.get(node.id)!.rect,visible)) : s.nodes;
   const visibleEdges = culling ? resolvedEdges.filter(item => selectedCables.has(item.edge.id) || intersects(edgeBounds.get(item.edge.id)!,visible)) : resolvedEdges;
-  const exportSnapshot = () => {
+  const exportSnapshot = useCallback(() => {
     flushSync(() => setExportAll(true));
     try {
       const current = svgRef.current; if (!current) return undefined;
@@ -667,7 +677,13 @@ export default function Canvas({ project }: { project?: CloudProject }) {
       copies.forEach((text,index)=> {const style=getComputedStyle(originals[index]);for(const property of ['font-family','font-size','font-weight','fill']) text.style.setProperty(property,style.getPropertyValue(property));});
       return clone;
     } finally { flushSync(() => setExportAll(false)); }
-  };
+  }, []);
+  const autoAlign = useCallback(() => {
+    const state = useCanvasStore.getState();
+    state.autoAlign();
+    fitAfterRouting.current ||= !!state.edges.length && useCanvasStore.getState().geometryRevision !== state.geometryRevision;
+    requestAnimationFrame(fit);
+  }, [fit]);
   const selectedResolvedEdge = resolvedEdges.find(item => item.edge.id === s.selectedEdgeId);
   const selectedRoute = selectedResolvedEdge && edgeRoutes.get(selectedResolvedEdge.edge.id);
   const bendPoints = routeEdit.draft ?? routeWaypoints(selectedRoute?.points ?? [], selectedResolvedEdge?.edge.waypoints);
@@ -795,7 +811,8 @@ export default function Canvas({ project }: { project?: CloudProject }) {
     return { ...space, x: minX, y: minY, w: maxX - minX, h: maxY - minY };
   }).filter(Boolean) as { name: string; color: string; x: number; y: number; w: number; h: number }[], [s.spaces, graphIndex, geometryIndex]);
 
-  return <div className="app" onPointerDownCapture={cancelFocus}>
+  return <div className={`app${readOnly ? ' read-only' : ''}`} onPointerDownCapture={cancelFocus}>
+    {view && <header className="project-bar"><a className="ui-brand" href="/"><span className="ui-mark" aria-hidden="true"><i /><i /><i /></span><span>Iko Connect</span></a><span className="editor-header-divider" aria-hidden="true" /><b>{view.title}</b><span className="diagram-count">{s.nodes.length} devices · {s.edges.length} cables</span></header>}
     {project && <header className="project-bar"><a className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })} href="/app/" aria-label={`Back to projects from ${project.title}`} title="Back to projects"><ArrowLeft /></a><a className="ui-brand" href="/app/"><span className="ui-mark" aria-hidden="true"><i /><i /><i /></span><span>Iko Connect</span></a><span className="editor-header-divider" aria-hidden="true" /><b>{project.title}</b><span className={`save-status ${saveState}`} role="status" aria-label={saveState === 'saved' ? 'Project saved' : saveState === 'saving' ? 'Saving project' : saveState === 'conflict' ? 'Save conflict' : 'Project not saved'} title={saveState === 'conflict' ? 'Conflict — reload or save a copy' : undefined}>{saveState === 'saved' ? <Check /> : saveState === 'saving' ? <LoaderCircle /> : <CloudOff />}<span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : saveState === 'conflict' ? 'Save conflict' : 'Not saved'}</span></span><span className="diagram-count">{s.nodes.length} devices · {s.edges.length} cables</span>{!readOnly && <div className="history-controls"><Button variant="ghost" size="icon-sm" aria-label="Undo" title="Undo (⌘/Ctrl Z)" onClick={s.undo}><Undo2 /></Button><Button variant="ghost" size="icon-sm" aria-label="Redo" title="Redo (⇧⌘/Ctrl Z)" onClick={s.redo}><Redo2 /></Button></div>}</header>}
     {project && (['offline', 'conflict', 'expired', 'error'].includes(saveState) || saveNotice.localUnavailable) && <aside className="save-recovery" aria-label="Save recovery">
       <span>{saveState === 'conflict' ? 'Another tab saved a newer version. Your changes are kept separately.' : saveState === 'expired' ? 'Your session expired. Sign in again to continue saving.' : saveState === 'error' ? 'The server could not accept this project. Download a copy of your changes.' : 'Changes are not saved to the server yet.'}{saveNotice.localUnavailable ? ' Browser draft storage is unavailable; download a copy before leaving.' : ''}</span>
@@ -847,11 +864,11 @@ export default function Canvas({ project }: { project?: CloudProject }) {
         {!readOnly && draft && <path d={automaticRouting ? straightPath(portPosition(draft.node, draft.port.id), draft.to, s.nodes, 0, portDirection(draft.node, draft.port)) : routeManualConnection({ id: 'draft', source: portPosition(draft.node, draft.port.id), target: draft.to, sourceNodeId: draft.node.id, targetNodeId: '', sourceSide: portDirection(draft.node, draft.port) }).path} fill="none" stroke="#0f172a" strokeWidth={2} strokeDasharray="6 4" />}
       </g>
     </svg>
-    <div className="zoom-controls" aria-label="Canvas controls"><Button variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.min(3, s.viewport.zoom * 1.2) })}><Plus /></Button><Button variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.max(.2, s.viewport.zoom / 1.2) })}><Minus /></Button><Button variant="ghost" size="sm" onClick={fit} title="Fit entire diagram (Shift+Z)" aria-keyshortcuts="Shift+Z"><Maximize2 />Fit</Button><Button variant="ghost" size="sm" onClick={() => s.setViewport({ x: 0, y: 0, zoom: 1 })}>100%</Button><div className="routing-toggle" title="Off: draw manual bends without obstacle avoidance or automatic detours"><Switch id="automatic-routing" aria-label="Automatic routing" checked={automaticRouting} onCheckedChange={toggleAutomaticRouting} /><label htmlFor="automatic-routing">Automatic routing</label></div><NativeSelect size="sm" className="cable-highlight-select" aria-label="Highlight cable type" title={highlightOption ? `${highlightOption.label}: ${highlightOption.count} matching cables` : `All ${resolvedEdges.length} cables`} value={highlightOption?.id ?? ''} onChange={event => setCableHighlight(parseHighlight(event.currentTarget.value))}><NativeSelectOption value="">All cables · {resolvedEdges.length}</NativeSelectOption>{highlightGroups.map(group => <NativeSelectOptGroup key={group.label} label={group.label}>{group.options.map(option => <NativeSelectOption key={option.id} value={option.id}>{option.label} · {option.count}</NativeSelectOption>)}</NativeSelectOptGroup>)}</NativeSelect></div>
-    {!readOnly && <FloatingToolbar exportSnapshot={exportSnapshot} svgRef={svgRef} projectId={project?.id} onOpenCanvas={openDocument} onAutoAlign={() => { s.autoAlign(); fitAfterRouting.current ||= !!s.edges.length && useCanvasStore.getState().geometryRevision !== s.geometryRevision; requestAnimationFrame(fit); }} />}
+    <div className="zoom-controls" aria-label="Canvas controls"><Button variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.min(3, s.viewport.zoom * 1.2) })}><Plus /></Button><Button variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.max(.2, s.viewport.zoom / 1.2) })}><Minus /></Button><Button variant="ghost" size="sm" onClick={fit} title="Fit entire diagram (Shift+Z)" aria-keyshortcuts="Shift+Z"><Maximize2 />Fit</Button><Button variant="ghost" size="sm" onClick={() => s.setViewport({ x: 0, y: 0, zoom: 1 })}>100%</Button>{!readOnly && <div className="routing-toggle" title="Off: draw manual bends without obstacle avoidance or automatic detours"><Switch id="automatic-routing" aria-label="Automatic routing" checked={automaticRouting} onCheckedChange={toggleAutomaticRouting} /><label htmlFor="automatic-routing">Automatic routing</label></div>}<NativeSelect size="sm" className="cable-highlight-select" aria-label="Highlight cable type" title={highlightOption ? `${highlightOption.label}: ${highlightOption.count} matching cables` : `All ${resolvedEdges.length} cables`} value={highlightOption?.id ?? ''} onChange={event => setCableHighlight(parseHighlight(event.currentTarget.value))}><NativeSelectOption value="">All cables · {resolvedEdges.length}</NativeSelectOption>{highlightGroups.map(group => <NativeSelectOptGroup key={group.label} label={group.label}>{group.options.map(option => <NativeSelectOption key={option.id} value={option.id}>{option.label} · {option.count}</NativeSelectOption>)}</NativeSelectOptGroup>)}</NativeSelect></div>
+    {!readOnly && <Suspense fallback={null}><FloatingToolbar exportSnapshot={exportSnapshot} svgRef={svgRef} projectId={project?.id} csrfToken={project?.csrfToken} automaticRouting={automaticRouting} onOpenCanvas={openDocument} onAutoAlign={autoAlign} /></Suspense>}
     {(replug || replugNotice) && <div className="cable-reconnect-status" role="status">{replug ? replug.plan ? `Drop to reconnect ${replug.ids.length} cables to ${graphIndex.nodeById.get(replug.nodeId!)?.label}. Green rings show destination ports.` : replug.error ?? 'Choose a destination port. Escape cancels.' : replugNotice}</div>}
     {s.selectedEdgeIds.length > 1 && !readOnly && !replug && <aside className="connection-info" aria-label="Selected cables"><header><b>{s.selectedEdgeIds.length} cables selected</b><Button variant="ghost" size="icon-sm" aria-label="Clear cable selection" onClick={() => s.selectEdge(null)}><X /></Button></header><p className="cable-batch-hint">Drag a cable or its endpoint to reconnect the whole selection. Ports are assigned in order; manual bends stay fixed.</p><div className="route-editor-actions"><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'source')}>Reconnect sources</Button><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'target')}>Reconnect targets</Button></div></aside>}
-    {selectedResolvedEdge && !replug && <aside className="connection-info" aria-label="Selected cable connection"><header><div><b>Connection</b><span>{SIGNAL_TYPES[selectedResolvedEdge.sourcePort.signalType].label}</span></div>{!readOnly && <Button variant="ghost" size="icon-sm" aria-label="Close connection details" title="Close" onClick={() => s.selectEdge(null)}><X /></Button>}</header><div className="connection-route"><section><small>From</small><strong>{selectedResolvedEdge.sourceNode.label}</strong><span>{selectedResolvedEdge.sourcePort.label}</span></section><span className="connection-arrow" aria-hidden="true">→</span><section><small>To</small><strong>{selectedResolvedEdge.targetNode.label}</strong><span>{selectedResolvedEdge.targetPort.label}</span></section></div>
+    {selectedResolvedEdge && !replug && <aside className="connection-info" aria-label="Selected cable connection"><header><div><b>Connection</b><span>{SIGNAL_TYPES[selectedResolvedEdge.sourcePort.signalType].label}</span></div><Button variant="ghost" size="icon-sm" aria-label="Close connection details" title="Close" onClick={() => s.selectEdge(null)}><X /></Button></header><div className="connection-route"><section><small>From</small><strong>{selectedResolvedEdge.sourceNode.label}</strong><span>{selectedResolvedEdge.sourcePort.label}</span></section><span className="connection-arrow" aria-hidden="true">→</span><section><small>To</small><strong>{selectedResolvedEdge.targetNode.label}</strong><span>{selectedResolvedEdge.targetPort.label}</span></section></div>
       {!readOnly && <section className="route-editor" aria-label="Manual cable routing">
         <div className="route-editor-actions">
           {editingRoute && <><Button variant="outline" size="sm" aria-pressed={routeEdit.adding} disabled={bendPoints.length >= 256} onClick={() => setRouteEdit(current => ({ ...current, adding: !current.adding }))}>{routeEdit.adding ? 'Cancel add bend' : 'Add bend'}</Button><Button variant="outline" size="sm" disabled={routeEdit.bend === null || routeEdit.draft !== null} onClick={() => routeEdit.bend !== null && removeBend(routeEdit.bend)}>Remove bend</Button></>}

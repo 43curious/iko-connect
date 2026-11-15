@@ -1,4 +1,4 @@
-import { nodeHeight, nodeRect, nodeWidth, portDirection, portPosition } from '../components/canvas/geometry';
+import { nodeHeight, nodeWidth, portPositions } from '../components/canvas/geometry';
 import type { PortFace, Rect } from '../components/canvas/geometry';
 import type { Edge, Node, Port, XY } from '../types/graph';
 
@@ -68,12 +68,12 @@ export const createGeometryIndex = (nodes: Node[], previous?: GeometryIndex): Ge
       byNodeId.set(node.id, cached);
       continue;
     }
+    const width = nodeWidth(node), height = nodeHeight(node);
     byNodeId.set(node.id, {
       node,
-      width: nodeWidth(node),
-      height: nodeHeight(node),
-      rect: nodeRect(node),
-      ports: new Map(node.ports.map(port => [port.id, { position: portPosition(node, port.id), direction: portDirection(node, port) }])),
+      width, height,
+      rect: { ...node.position, w: width, h: height },
+      ports: portPositions(node, width, height),
     });
   }
   return { byNodeId };

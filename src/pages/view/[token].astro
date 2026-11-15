@@ -1,0 +1,22 @@
+---
+import Canvas from '../../components/canvas/Canvas';
+import { getSharedProject } from '../../server/projectShares';
+import '../../styles/global.css';
+
+const view = getSharedProject(Astro.params.token ?? '');
+if (!view) return new Response('This view link is unavailable. Ask the project owner for a new link.', { status: 404 });
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex,nofollow,noarchive" />
+    <meta name="theme-color" content="#ffffff" />
+    <link rel="icon" href={`${import.meta.env.BASE_URL}favicon.svg`} type="image/svg+xml" />
+    <title>{view.title} — Iko Connect</title>
+  </head>
+  <body>
+    <Canvas view={view} client:only="react"><div class="editor-loading" slot="fallback" role="status">Loading diagram…</div></Canvas>
+  </body>
+</html>

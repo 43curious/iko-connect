@@ -19,6 +19,28 @@ export const routeManualConnection = (input: EdgeRouteInput) => {
   return { points, path };
 };
 
+/** Reuse unchanged cables during a drag, retaining only the current document's routes. */
+export class ManualRouteCache {
+  private entries = new Map<string, { input: EdgeRouteInput; route: ReturnType<typeof routeManualConnection> }>();
+
+  route(inputs: EdgeRouteInput[]) {
+    const next = new Map<string, { input: EdgeRouteInput; route: ReturnType<typeof routeManualConnection> }>();
+    const routes = new Map<string, ReturnType<typeof routeManualConnection>>();
+    for (const input of inputs) {
+      const cached = this.entries.get(input.id), previous = cached?.input;
+      const unchanged = previous && previous.source.x === input.source.x && previous.source.y === input.source.y
+        && previous.target.x === input.target.x && previous.target.y === input.target.y
+        && previous.sourceSide === input.sourceSide && previous.targetSide === input.targetSide
+        && previous.waypoints === input.waypoints;
+      const entry = unchanged ? cached : { input, route: routeManualConnection(input) };
+      next.set(input.id, entry);
+      routes.set(input.id, entry.route);
+    }
+    this.entries = next;
+    return routes;
+  }
+}
+
 export const snapCablePoint = (point: XY): XY => ({
   x: Math.round(point.x / ROUTING_PITCH) * ROUTING_PITCH,
   y: Math.round(point.y / ROUTING_PITCH) * ROUTING_PITCH,

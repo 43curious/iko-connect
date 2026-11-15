@@ -7,6 +7,7 @@ import { json } from './server/http';
 const protectedPage = (pathname: string) => pathname === '/app' || pathname.startsWith('/app/');
 
 export const onRequest = defineMiddleware(async (context, next) => {
+  if (context.isPrerendered) return next();
   const started = performance.now(), requestId = randomUUID();
   let code: string | undefined;
   let response: Response;
@@ -25,6 +26,14 @@ export const onRequest = defineMiddleware(async (context, next) => {
   response.headers.set('X-Request-Id', requestId);
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  // Account pages and revocable view links must never enter shared/browser caches.
+  if (context.locals.session || protectedPage(context.url.pathname) || context.url.pathname.startsWith('/view/')) {
+    response.headers.set('Cache-Control', 'no-store');
+  }
+  if (context.url.pathname.startsWith('/view/')) {
+    response.headers.set('Referrer-Policy', 'no-referrer');
+    response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  }
   response.headers.set('X-Frame-Options', 'DENY');
   response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   return response;

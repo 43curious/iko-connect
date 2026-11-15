@@ -49,6 +49,16 @@ unknown schema fails startup; restore a pre-upgrade backup for rollback. Project
 and export document version 0 migrates to 1 while retaining IDs and manual bends;
 future versions are rejected instead of being interpreted silently.
 
+Schema version 3 adds owner-controlled read-only project links. Existing projects
+remain private. Link tokens are stored in the database and included in backups;
+protect backups as account data. A restore can restore links that were active in
+that snapshot, including links revoked afterward. Disable those links again if
+needed. Requests to `/view/:token` are logged using that template, never the token.
+Respect `Cache-Control: no-store` on project and viewer responses at the reverse
+proxy/CDN so revocation and account privacy are preserved. Enable Brotli or gzip
+at the HTTPS proxy for HTML, CSS, JavaScript, and JSON; retain the Node adapter's
+immutable cache policy for fingerprinted `/_astro/` assets.
+
 ## Release checks
 
 From a clean checkout: `npm ci`, `npx playwright install --with-deps`,

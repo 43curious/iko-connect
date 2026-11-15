@@ -16,14 +16,14 @@ describe('database upgrades and recovery', () => {
       db.prepare("INSERT INTO projects VALUES ('project','user','Title',?,1,3,100,1,1)").run(document);
       migrateDatabase(db); migrateDatabase(db);
       expect(db.prepare('SELECT document, revision FROM projects').get()).toEqual({document,revision:3});
-      expect(db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()?.count).toBe(2);
+      expect(db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()?.count).toBe(migrations.length);
     } finally { db.close(); }
   });
   it('rolls back failed migrations and rejects a future schema', () => {
     const db = new DatabaseSync(':memory:');
     try {
       migrateDatabase(db);
-      expect(() => migrateDatabase(db,[...migrations,{version:3,sql:'CREATE TABLE unfinished (id TEXT); invalid syntax;'}])).toThrow();
+      expect(() => migrateDatabase(db,[...migrations,{version:migrations.length + 1,sql:'CREATE TABLE unfinished (id TEXT); invalid syntax;'}])).toThrow();
       expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='unfinished'").get()).toBeUndefined();
       db.exec('INSERT INTO schema_migrations VALUES (99, 1)'); expect(() => migrateDatabase(db)).toThrow('newer');
     } finally { db.close(); }
@@ -37,12 +37,14 @@ describe('database upgrades and recovery', () => {
       const document=JSON.stringify({nodes:[{id:'node',ports:[{id:'port'}]}],edges:[{id:'cable',sourcePortId:'port',waypoints:[{x:32,y:64}]}]});
       db.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, 1, 7, 2, 1, 1)').run('project','user','Title',document);
       db.prepare('INSERT INTO user_libraries VALUES (?, ?, 4, 1)').run('user','{"presets":[]}');
+      db.prepare('INSERT INTO project_shares VALUES (?, ?, 0)').run('project', 'test-only-view-token');
       const backup = backupDatabase(source,join(directory,'backups'),2);
       restoreDatabase(backup,restored); expect(() => restoreDatabase(backup,restored)).toThrow();
       db.close(); db = new DatabaseSync(restored); migrateDatabase(db);
       expect(db.prepare('SELECT revision FROM projects').get()?.revision).toBe(7);
       expect(db.prepare('SELECT document FROM projects').get()?.document).toBe(document);
       expect(db.prepare('SELECT revision FROM user_libraries').get()?.revision).toBe(4);
+      expect(db.prepare('SELECT token FROM project_shares').get()?.token).toBe('test-only-view-token');
       expect(db.prepare('SELECT email FROM users').get()?.email).toBe('private@example.test');
     } finally { db.close(); rmSync(directory,{recursive:true,force:true}); }
   });

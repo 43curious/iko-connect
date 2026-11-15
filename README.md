@@ -37,6 +37,28 @@ Routes:
 - `/app/` — authenticated project workspace
 - `/app/[id]/` — project editor
 - `/app/library/` — reusable components and category organization
+- `/view/[token]/` — read-only project link, available without an account
+
+## Read-only project links
+
+Open a project, choose **Export → Create view link**, then copy the link or use
+**Open view**. Anyone holding the link can pan, zoom, fit the diagram, highlight
+cable types, and inspect cable connections. Editing controls, keyboard editing,
+local draft recovery, library synchronization, and autosave are disabled. The
+viewer loads the latest saved document on each visit/reload; the automatic/manual
+routing mode is captured when the link is created.
+
+Projects stay private until their owner creates a link. **Disable view link**
+revokes future access immediately; creating another link generates a new token.
+Deleting the project also revokes its link. Revocation cannot remove a diagram
+already loaded by a visitor. View links use 256-bit random tokens, are excluded
+from indexing and request logs, and their pages use `no-store` and `no-referrer`.
+
+The editor sidebar loads separately, so shared viewers do not download its bundle
+or the inspector/library management dependencies. The public landing page is
+prerendered. Manual cables reuse unchanged paths during editing, and component
+geometry measures ports in a single batch. See [PERFORMANCE_ROADMAP.md](PERFORMANCE_ROADMAP.md)
+for measurements and `npm run benchmark:geometry` for the high-port-count case.
 
 ## Interface
 

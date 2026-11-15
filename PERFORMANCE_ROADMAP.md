@@ -101,6 +101,62 @@ The export renders the full diagram only while taking its snapshot, then restore
 culling. Active typing/dragging marks saves dirty without serializing each event;
 commits and visibility/page-hide checkpoints store the latest document.
 
+## Performance and sharing audit (2026-11-15)
+
+The main remaining costs were repeated per-socket scans while constructing
+component geometry, rebuilding unchanged manual paths during edits, and loading
+the editor sidebar for read-only viewing. Geometry now groups sockets once per
+component, manual paths retain their identity until endpoints/directions/pins
+change, and the memoized sidebar loads through a separate dynamic import.
+The public landing page is prerendered instead of rendered on every request.
+
+`npm run benchmark:geometry` measures 40 components with 256 ports each. Seven
+samples after warmup reduced the median geometry-index construction time from
+51.2 ms to 1.8 ms, about 28× faster. Differential tests compare every socket with
+the existing individual geometry calculation across mixed signals, aliases,
+groups, compact devices, patch bays, and switches. A 2,000-cable cache test moves
+one endpoint and changes one set of bends, verifying that only those two routes
+are rebuilt. Routing goldens and independent geometry invariants still pass.
+
+The same 500-device / 2,000-cable browser harness on this ARM64 Mac, Node 26.13.1,
+pinned Chromium, 1280×720, recorded:
+
+| Measurement | Before audit | After audit |
+| --- | ---: | ---: |
+| Load + first visible device | 331 ms | 285 ms |
+| 60 pan moves | 1,457 ms | 1,142 ms |
+| 12 wheel events | 766 ms | 788 ms |
+| 30 node drag moves | 594 ms | 594 ms |
+| One keyboard bend edit | 50 ms | 48 ms |
+| Endpoint reconnect | 125 ms | 117 ms |
+| Autosave observed after reconnect | 1,911 ms | 1,904 ms |
+| Frame interval p95 | 16.8 ms | 16.8 ms |
+| Final JS heap snapshot | 39.8 MB | 16.7 MB |
+| SVG elements at final snapshot | 628 | 628 |
+
+Browser values are individual local observations, not repeated medians or an SLA.
+Playwright delivery/waits dominate some interactions, and heap snapshots vary
+with garbage collection; the small zoom difference is not evidence of a material
+regression. The deterministic gains are reduced geometry work, unchanged-route
+reuse, and excluding sidebar code from the viewer.
+
+The harness now also opens the saved large diagram anonymously. Its read-only
+view loaded in 262 ms and fetched 342,190 bytes of minified JavaScript versus
+465,150 in the editor, 26% less. These are decoded resource bytes, before proxy
+compression. Sharing acceptance tests in Chromium, Firefox, and WebKit verify
+that viewers do not load the sidebar/library or a manual-mode routing Worker,
+do not save or recover local drafts, and cannot edit using keyboard or pointer
+gestures. Owner checks, CSRF, saved updates, revocation, migration, and backup
+restoration are covered. A WebKit Backspace history-navigation issue found during
+the audit is fixed by suppressing editing shortcuts in the viewer.
+
+The dependency audit is clean after compatible updates to Astro, its Node
+adapter, and affected transitive packages. Read-only pages use `no-store` and
+`no-referrer`; link tokens are redacted from request logs. Public account recovery,
+account deletion, and broader touch acceptance remain the existing release gates
+in [RELEASE_1_0.md](RELEASE_1_0.md). Enable compression at the production HTTPS
+proxy as described in [OPERATIONS.md](OPERATIONS.md).
+
 ## Higher-risk ideas intentionally deferred
 
 - Affected-route rerouting with fixed occupancy.

@@ -13,6 +13,8 @@ export function measureDatabase<T>(operation: () => T): T {
 export const requestRoute = (path: string) => {
   const normalized = path.replace(/\/$/, '') || '/';
   if (/^\/api\/projects\/[^/]+$/.test(normalized)) return '/api/projects/:id';
+  if (/^\/api\/projects\/[^/]+\/share$/.test(normalized)) return '/api/projects/:id/share';
+  if (normalized.startsWith('/view/')) return '/view/:token';
   if (/^\/app\/(?!library$)[^/]+$/.test(normalized)) return '/app/:id';
   if (normalized.startsWith('/_astro/')) return '/_astro/*';
   return ['/', '/app', '/app/library', '/login', '/register', '/api/projects', '/api/library', '/api/health', '/api/metrics', '/api/client-events'].includes(normalized) ? normalized : 'other';

@@ -83,6 +83,36 @@ export const portPosition = (node: Node, portId: string): XY => {
   return { x: node.position.x + (side === 'input' ? 0 : nodeWidth(node)), y: node.position.y + HEADER_HEIGHT + 18 + i * ROW_HEIGHT + groupGapsBefore(sidePorts, i) * GROUP_GAP };
 };
 
+/** Measure all sockets together, avoiding a full port scan for each socket. */
+export const portPositions = (node: Node, width = nodeWidth(node), height = nodeHeight(node)) => {
+  const positions = new Map<string, { position: XY; direction: PortFace }>();
+  const faces = new Map<PortFace, Port[]>();
+  for (const port of node.ports) {
+    const face = portDirection(node, port);
+    const ports = faces.get(face) ?? [];
+    ports.push(port); faces.set(face, ports);
+  }
+  const pitch = ethernetPortPitch(node);
+  for (const [face, ports] of faces) {
+    let gaps = 0, previousGroup = '';
+    ports.forEach((port, i) => {
+      let position: XY;
+      if (face === 'north' || face === 'south') {
+        position = { x: node.position.x + (width - (ports.length - 1) * pitch) / 2 + i * pitch,
+          y: node.position.y + (face === 'north' ? 0 : height) };
+      } else {
+        const group = groupName(port.label);
+        if (i && group !== previousGroup) gaps++;
+        previousGroup = group;
+        position = { x: node.position.x + (face === 'west' ? 0 : width),
+          y: node.position.y + (isSinglePortNode(node) ? GRID : HEADER_HEIGHT + 18 + i * ROW_HEIGHT + gaps * GROUP_GAP) };
+      }
+      positions.set(port.id, { position, direction: face });
+    });
+  }
+  return positions;
+};
+
 export const shortestNodeY = (node: Node, connections: { node: Node; ownPortId: string; otherPortId: string }[]) => {
   if (!connections.length) return node.position.y;
   const ownY = (portId: string) => portPosition(node, portId).y - node.position.y;

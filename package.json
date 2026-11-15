@@ -10,6 +10,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "benchmark:routing": "ROUTING_BENCH=1 vitest run src/components/canvas/routing-performance.test.ts --reporter=verbose --silent=false",
+    "benchmark:geometry": "GEOMETRY_BENCH=1 vitest run src/graph/indexes.test.ts --reporter=verbose --silent=false",
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
@@ -22,10 +23,10 @@
     "benchmark:canvas:unculled": "IKO_DISABLE_CULLING=true IKO_PERF_LABEL=unculled IKO_PERF=1 playwright test performance.spec.ts --project=chromium"
   },
   "dependencies": {
-    "@astrojs/node": "^11.1.7",
+    "@astrojs/node": "^11.1.13",
     "@astrojs/react": "^6.0.2",
     "@tailwindcss/vite": "^4.3.1",
-    "astro": "^7.3.7",
+    "astro": "^7.4.12",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.52.0",

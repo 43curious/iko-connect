@@ -41,7 +41,7 @@ const size = (bytes: number) => bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).
     </article>)}</div> : <div class="empty-projects"><FolderOpen size={32} /><h2>No projects yet</h2><p>Create your first diagram, add equipment, and connect its ports.</p><CreateProjectDialog csrf={session.csrfToken} label="Create a project" client:load /></div>}
   </section>
   <section class="local-import" data-local-import hidden><div><h2>Import your browser project</h2><p>Bring the diagram stored in this browser into your account.</p></div><form data-import-form><input class="form-input" aria-label="Imported project name" value="Imported browser project" maxlength="120" required /><button class={buttonVariants()}>Import project</button></form><p data-import-message aria-live="polite"></p></section>
-  <p class="workspace-footnote"><LockKeyhole size={14} />Private to your account. Changes save automatically in the editor.</p>
+  <p class="workspace-footnote"><LockKeyhole size={14} />Private unless you create a view link. Changes save automatically in the editor.</p>
   <script define:vars={{ csrf: session.csrfToken }}>
     const importPanel = document.querySelector('[data-local-import]');
     const raw = localStorage.getItem('audiopatch-graph');

@@ -8,6 +8,8 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-beha
 .node-header, .node-header-label { cursor: grab; }
 .node-header:active, .node-header-label:active { cursor: grabbing; }
 .space-box { cursor: move; }
+.read-only .node-header, .read-only .node-header-label, .read-only .space-box, .read-only .connection-dot { cursor: grab; }
+.read-only .canvas { cursor: grab; }
 .connection-dot { cursor: crosshair; transition: opacity .12s, r .12s, stroke-width .12s; }
 .connection-dot:hover, .connection-dot.active, .connection-dot.compatible { r: 6; }
 .connection-dot.active { stroke: #18181b; stroke-width: 2.5; }

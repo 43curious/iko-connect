@@ -12,6 +12,8 @@ describe('bounded API input and private monitoring', () => {
   });
   it('redacts project identifiers and arbitrary errors', () => {
     expect(requestRoute('/api/projects/private-id')).toBe('/api/projects/:id');
+    expect(requestRoute('/api/projects/private-id/share')).toBe('/api/projects/:id/share');
+    expect(requestRoute('/view/private-token/')).toBe('/view/:token');
     expect(errorCode(new Error('private project contents'))).toBe('INTERNAL_ERROR');
     expect(errorCode({errcode:13})).toBe('SQLITE_FULL'); expect(errorCode({errcode:5})).toBe('SQLITE_BUSY');
   });

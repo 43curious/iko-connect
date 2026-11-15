@@ -1,5 +1,5 @@
 import { test, expect, diagram } from './fixtures';
-test('large canvas interaction baseline', async ({ page, createProject, request }, info) => {
+test('large canvas interaction baseline', async ({ page, createProject, request, csrf }, info) => {
   test.skip(!process.env.IKO_PERF || info.project.name !== 'chromium', 'Run npm run benchmark:canvas');
   test.setTimeout(120_000);
   const document = diagram(500,2000);
@@ -42,4 +42,23 @@ test('large canvas interaction baseline', async ({ page, createProject, request 
   console.log(JSON.stringify(report)); await info.attach('canvas-performance',{body:JSON.stringify(report,null,2),contentType:'application/json'});
   expect(report.frameP95Ms).toBeLessThan(250); // Broad guard for catastrophic stalls; reference budgets live in PERFORMANCE_ROADMAP.md.
   if(process.env.IKO_DISABLE_CULLING!=='true') {expect(report.svgElements).toBeLessThan(6000);expect(report.heapBytes).toBeLessThan(150*1024*1024);}
+  const scriptBytes = () => performance.getEntriesByType('resource').reduce((total, entry) => total + (/\.js(?:$|\?)/.test(entry.name) ? (entry as PerformanceResourceTiming).decodedBodySize : 0), 0);
+  const editorScriptBytes = await page.evaluate(scriptBytes);
+  const shareResponse = await request.post(`/api/projects/${id}/share`, { headers: { Origin: 'https://localhost:4361', 'X-CSRF-Token': csrf }, data: { automaticRouting: false } });
+  expect(shareResponse.status()).toBe(200);
+  const {path} = await shareResponse.json();
+  const context = await page.context().browser()!.newContext({ ignoreHTTPSErrors: true, viewport: page.viewportSize()!, storageState: {cookies:[],origins:[]} });
+  try {
+    const viewer = await context.newPage(), viewStarted = performance.now();
+    await viewer.goto(`https://localhost:4361${path}`);
+    await expect(viewer.locator('.device-layer [data-node-id]').first()).toBeVisible();
+    const viewLoadMs = performance.now()-viewStarted;
+    const viewerScriptBytes = await viewer.evaluate(scriptBytes);
+    const viewerReport = { label: 'read-only', nodes: 500, cables: 2000, loadMs: viewLoadMs, editorScriptBytes, viewerScriptBytes, svgElements: await viewer.locator('svg.canvas *').count() };
+    console.log(JSON.stringify(viewerReport));
+    await info.attach('viewer-performance', {body:JSON.stringify(viewerReport,null,2),contentType:'application/json'});
+    expect(viewerScriptBytes).toBeLessThan(editorScriptBytes);
+    expect(viewerReport.svgElements).toBeLessThan(6000);
+    await expect(viewer.getByLabel('Editor sidebar')).toHaveCount(0);
+  } finally { await context.close(); }
 });

@@ -48,6 +48,11 @@ export const migrations: Migration[] = [
  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
  document TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL
 ) STRICT;` },
+{ version: 3, sql: `CREATE TABLE project_shares (
+ project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+ token TEXT NOT NULL UNIQUE,
+ automatic_routing INTEGER NOT NULL CHECK (automatic_routing IN (0, 1))
+) STRICT;` },
 ];
 
 /** Adopt legacy databases and apply each upgrade atomically. Unknown future schemas fail closed. */
