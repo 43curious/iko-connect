@@ -11,7 +11,7 @@ export type RoutingGoldenFixture = {
   expected: RoutedEdge[];
 };
 
-const options: WorkerRouteOptions = { portMargin: 28, laneSpacing: 8, obstacleClearance: 12, ripUpIterations: 2 };
+const options: WorkerRouteOptions = { portMargin: 28, laneSpacing: 8, obstacleClearance: 12 };
 const blocker = (id: string, x: number, y: number): Node => ({ id, label: id, category: 'Custom', headerColor: '#334155', position: { x, y }, ports: [] });
 
 export const routingGoldenFixtures: RoutingGoldenFixture[] = [
@@ -50,11 +50,11 @@ export const routingGoldenFixtures: RoutingGoldenFixture[] = [
       { id: 'a-loop', source: { x: 0, y: 0 }, target: { x: 0, y: 0 }, sourceNodeId: 'loop-source', targetNodeId: 'loop-target', sourceSide: 'east', targetSide: 'east', waypoints: [{ x: 32, y: -40 }, { x: -40, y: -40 }, { x: -40, y: 40 }, { x: 32, y: 40 }] },
       { id: 'b-exit', source: { x: 0, y: 8 }, target: { x: 100, y: 8 }, sourceNodeId: 'inside', targetNodeId: 'outside', sourceSide: 'west', targetSide: 'west' },
     ],
-    options: { ...options, ripUpIterations: 1 },
+    options,
     expected: routingGoldenExpected[3],
   },
   {
-    name: 'explicit unroutable result',
+    name: 'blocked cable drawn with a warning',
     nodes: [blocker('enclosing', -100, 40)],
     edges: [{ id: 'impossible', source: { x: 0, y: 80 }, target: { x: 400, y: 80 }, sourceNodeId: 'source', targetNodeId: 'target' }],
     options,

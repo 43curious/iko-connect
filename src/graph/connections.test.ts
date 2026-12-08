@@ -79,8 +79,10 @@ describe('cable reconnection', () => {
       expect(useCanvasStore.getState().selectedEdgeIds).toEqual([ids[0]]);
       store.loadShared({ nodes, edges, spaces: [], vlans: [], viewport: { x: 0, y: 0, zoom: 1 } });
       store.selectEdges(ids);
-      store.addEdge('source', 'source-2', 'target', 'target-0');
-      expect(useCanvasStore.getState().selectedEdgeIds).toEqual([ids[1]]);
+      // Connecting to an occupied input is refused rather than deleting its cable.
+      expect(store.addEdge('source', 'source-2', 'target', 'target-0')).toMatch(/already has a cable/);
+      expect(useCanvasStore.getState().edges).toEqual(edges);
+      expect(useCanvasStore.getState().selectedEdgeIds).toEqual(ids);
     } finally { useCanvasStore.setState(previous, true); }
   });
 });

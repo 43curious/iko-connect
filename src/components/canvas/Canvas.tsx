@@ -14,6 +14,7 @@ import { RoutingWorkerClient } from './routingWorkerClient';
 import type { CanvasDocument } from './share';
 import type { CanvasData } from '../../store/canvasDocument';
 import { canvasDataFromState } from '../../store/canvasDocument';
+import { readLocalViewport, writeLocalViewport } from '../../store/localViewport';
 import { clearCloudDraft, readCloudDraft, writeCloudDraft } from '../../store/cloudDraft';
 import { createRevisionSaver } from '../../store/revisionSaver';
 import { listenForAccountDeletion } from '../../store/accountLifecycle';
@@ -182,7 +183,10 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     const store = useCanvasStore.getState();
     if (view) {
       store.loadShared(view.document);
-      return;
+      // Shared links open fitted to the screen (phones included), not at the
+      // owner's last pan/zoom.
+      const frame = requestAnimationFrame(() => requestAnimationFrame(() => fit()));
+      return () => cancelAnimationFrame(frame);
     }
     let blocked = false, recovered = false, revision = project?.revision ?? 0;
     if (project) {
@@ -197,10 +201,14 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
           recovered = true; blocked = conflict; revision = draft.revision;
         } else clearCloudDraft(project.id);
       } else if (draft) clearCloudDraft(project.id);
+      const viewport = readLocalViewport(project.id);
+      if (viewport) store.setViewport(viewport);
     } else store.loadFromStorage();
     const saver = project ? createRevisionSaver({
       revision, initialState: blocked ? 'conflict' : 'saved',
-      getDocument: () => canvasDataFromState(useCanvasStore.getState()),
+      // The viewport is per person (kept locally); the server copy stays fixed
+      // so panning never creates revisions, drafts or conflicts.
+      getDocument: () => ({ ...canvasDataFromState(useCanvasStore.getState()), viewport: project.document.viewport }),
       writeDraft: (rev, document) => { const okay = writeCloudDraft(project.id, rev, document); if (!okay) reportClientEvent('draft_failure', project.csrfToken); return okay; },
       clearDraft: () => clearCloudDraft(project.id),
       onNotice: setSaveNotice,
@@ -216,17 +224,23 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     }) : null;
     projectSaver.current = saver;
     if (blocked) setSaveNotice({ state: 'conflict', localUnavailable: false });
-    let previous = useCanvasStore.getState(), saveTimer = 0, activeDirty = false;
+    let previous = useCanvasStore.getState(), saveTimer = 0, viewportTimer = 0, activeDirty = false;
     const localSave = () => { if (saveTimer) clearTimeout(saveTimer); saveTimer = window.setTimeout(() => store.saveToStorage(), 250); };
+    const viewportSave = () => {
+      if (!project) return localSave();
+      if (viewportTimer) clearTimeout(viewportTimer);
+      viewportTimer = window.setTimeout(() => writeLocalViewport(project.id, useCanvasStore.getState().viewport), 250);
+    };
     const unsubscribe = useCanvasStore.subscribe(next => {
       const changed = next.nodes !== previous.nodes || next.edges !== previous.edges || next.spaces !== previous.spaces || next.vlans !== previous.vlans;
       const committed = (!!previous.transaction && !next.transaction) || (!!previous.draggingNodeId && !next.draggingNodeId);
       if (!readOnlyRef.current) {
         if (next.transaction || next.draggingNodeId) { activeDirty ||= changed; if (changed) saver?.editing(); }
-        else if (changed || committed && activeDirty || next.viewport !== previous.viewport) {
-          if (saver) saver.changed(changed || committed); else localSave();
+        else if (changed || committed && activeDirty) {
+          if (saver) saver.changed(true); else localSave();
           activeDirty = false;
         }
+        if (next.viewport !== previous.viewport) viewportSave();
       }
       previous = next;
     });
@@ -246,6 +260,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     return () => {
       unsubscribe(); if (activeDirty) saver?.changed(); saver?.checkpoint(); saver?.dispose(); projectSaver.current = null;
       if (saveTimer) clearTimeout(saveTimer);
+      if (viewportTimer) { clearTimeout(viewportTimer); if (project) writeLocalViewport(project.id, useCanvasStore.getState().viewport); }
       if (wheelFrame.current) cancelAnimationFrame(wheelFrame.current);
       if (draftFrame.current) cancelAnimationFrame(draftFrame.current);
       window.removeEventListener('pagehide', checkpoint); window.removeEventListener('online', online);
@@ -607,15 +622,18 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const edgeRoutes = useMemo(() => {
     if (!automaticRouting) return manualRouteCache.current.route(routeInputs);
     const draggedNode = s.draggingNodeId ? graphIndex.nodeById.get(s.draggingNodeId) : undefined;
-    return new Map(routeInputs.map(input => {
+    type DrawnRoute = { path: string; points: XY[]; blocked?: boolean };
+    return new Map<string, DrawnRoute>(routeInputs.map((input): [string, DrawnRoute] => {
       const cached = sameRouteInput(routeInputCache.current.get(input.id), input) ? routeCache.current.get(input.id) : undefined;
       const attached = draggedNode && (input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id);
-      if (cached && !attached) return [input.id, cached];
+      // A cached route always has geometry; anything else falls back to a
+      // flagged manual route below so a cable is never hidden.
+      if (cached?.path && !attached) return [input.id, cached];
       const points = routeOrthogonalConnection(input.source, input.target, {
         sourceSide: input.sourceSide, targetSide: input.targetSide,
         portMargin: PORT_MARGIN, waypoints: input.waypoints,
       });
-      return [input.id, { path: pointsToSvgPath(points), points }];
+      return [input.id, { path: pointsToSvgPath(points), points, blocked: cached ? true : undefined }];
     }));
   }, [routeInputs, routeVersion, s.draggingNodeId, graphIndex, automaticRouting]);
   const portDown = useCallback((node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => {
@@ -627,7 +645,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const portUp = useCallback((node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => {
     e.stopPropagation();
     const current = draftRef.current;
-    if (current) useCanvasStore.getState().addEdge(current.node.id, current.port.id, node.id, port.id);
+    if (current) setReplugNotice(useCanvasStore.getState().addEdge(current.node.id, current.port.id, node.id, port.id) ?? '');
     clearDraft();
   }, [clearDraft]);
   const moveDraft = useCallback((e: React.PointerEvent<SVGSVGElement>) => {
@@ -653,7 +671,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     const forward = ['output', 'bidirectional'].includes(connection.port.side) && ['input', 'bidirectional'].includes(port.side);
     const source = forward ? connection : clicked, target = forward ? clicked : connection;
     if (['output', 'bidirectional'].includes(source.port.side) && ['input', 'bidirectional'].includes(target.port.side)) {
-      useCanvasStore.getState().addEdge(source.node.id, source.port.id, target.node.id, target.port.id);
+      setReplugNotice(useCanvasStore.getState().addEdge(source.node.id, source.port.id, target.node.id, target.port.id) ?? '');
       setConnection(null);
     } else setConnection({ node, port });
   }, [connection, finishReplug]);
@@ -845,7 +863,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
         {spaceBoxes.map(b => <g className="space-box" key={b.name} onPointerDown={readOnly ? undefined : e => dragSpace(b.name, e)}><rect x={b.x} y={b.y} width={b.w} height={b.h} fill={b.color} stroke={b.color} /><text x={b.x + 10} y={b.y + 20}>{b.name}</text></g>)}
         <g className="cable-layer">{visibleEdges.map(item => {
           const route = !automaticRouting && routeEdit.draft && item.edge.id === s.selectedEdgeId ? guideRoute : edgeRoutes.get(item.edge.id);
-          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? []} onCableDown={cableDown} />;
+          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? []} blocked={!!(route && 'blocked' in route && route.blocked)} onCableDown={cableDown} />;
         })}</g>
         <g className="device-layer">{visibleNodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} touchTargets={touchTargets} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
         {cableSelectionBox && <rect className="cable-selection-box" {...{ x: cableSelectionBox.x, y: cableSelectionBox.y, width: cableSelectionBox.w, height: cableSelectionBox.h }} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
@@ -888,7 +906,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
           <Button variant="outline" size="sm" disabled={!selectedResolvedEdge.edge.waypoints?.length} onClick={() => { useCanvasStore.getState().resetEdgeRoute(selectedResolvedEdge.edge.id); setRouteEdit(idleRouteEdit); }}>{automaticRouting ? 'Reset to automatic' : 'Clear bends'}</Button>
         </div>
         <p className="route-editor-hint">{routeEdit.adding ? 'Move the pointer to preview a bend, then click to place it. Escape cancels.' : 'Double-click a cable to add a bend. Drag a circle to move a bend, or an arrow handle to shift a segment. Double-click a bend to remove it.'}</p>
-        {!selectedRoute?.path && !routing && <p className="route-editor-warning" role="status">Route blocked. Edit the bends to clear components and other cables. Dashed lines are an editing guide, not a valid cable.</p>}
+        {automaticRouting && !!(selectedRoute && 'blocked' in selectedRoute && selectedRoute.blocked) && !routing && <p className="route-editor-warning" role="status">This cable cannot avoid every component, so it is drawn dashed through them. Move devices apart or add bends to give it a clear path.</p>}
         {bendPoints.length > 256 && <p className="route-editor-warning">This route exceeds the 256-bend editing limit.</p>}
       </section>}
     </aside>}

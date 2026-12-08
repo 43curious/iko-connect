@@ -1,3 +1,4 @@
+import { validateRoutingResult } from './routingValidation';
 import { describe, expect, it } from 'vitest';
 import type { Node, Port, XY } from '../../types/graph';
 import {
@@ -93,13 +94,14 @@ describe('ConnectCAD orthogonal routing', () => {
     expect(routeOrthogonalConnection(source, target)).toEqual(routeOrthogonalConnection(source, target));
   });
 
-  it('assigns stable lanes to connections sharing an automatic route', () => {
+  it('gives identical connections from one connector one stable shared trunk', () => {
     const edges = ['c', 'a', 'b'].map(id => ({ id, source, target, sourceNodeId: 'source', targetNodeId: 'target' }));
     const first = new Map(routeEdges(edges, []).map(route => [route.id, route]));
     const second = new Map(routeEdges([...edges].reverse(), []).map(route => [route.id, route]));
 
     for (const id of ['a', 'b', 'c']) expect(second.get(id)?.points).toEqual(first.get(id)?.points);
-    expect(new Set([...first.values()].map(route => route.path)).size).toBe(3);
+    // Fan-out from one connector is drawn as a single trunk, not three lanes.
+    expect(new Set([...first.values()].map(route => route.path)).size).toBe(1);
     for (const route of first.values()) assertRoute(route.points, source, target);
   });
 
@@ -217,7 +219,7 @@ describe('ConnectCAD orthogonal routing', () => {
   it('uses the independent 8px routing pitch and a shortest unobstructed A* route', () => {
     expect(ROUTING_PITCH).toBe(8);
     const edge = { id: 'shortest', source, target, sourceNodeId: 'source', targetNodeId: 'target' };
-    const route = routeEdges([edge], [], { gridSize: 24 })[0];
+    const route = routeEdges([edge], [])[0];
     expect(route.status).toBe('routed');
     expect(length(route.points)).toBe(Math.abs(source.x - target.x) + Math.abs(source.y - target.y));
     assertRoute(route.points, source, target);
@@ -282,32 +284,32 @@ describe('ConnectCAD orthogonal routing', () => {
       waypoints: [{ x: 32, y: -40 }, { x: -40, y: -40 }, { x: -40, y: 40 }, { x: 32, y: 40 }],
     };
     const exit = { id: 'b-exit', source: { x: 0, y: 8 }, target: { x: 100, y: 8 }, sourceNodeId: 'inside', targetNodeId: 'outside', sourceSide: 'west' as const, targetSide: 'west' as const };
-    const routes = routeEdges([loop, exit], [], { ripUpIterations: 1 });
-    const crossing = { x: 32, y: 16 };
+    const routes = routeEdges([loop, exit], []);
     expect(routes.every(route => route.status === 'routed')).toBe(true);
-    expect(routes[0].crossings).toEqual([{ point: crossing, withEdgeId: exit.id, segmentIndex: 5 }]);
-    expect(routes[1].crossings[0]).toMatchObject({ point: crossing, withEdgeId: loop.id });
+    expect(routes[0].crossings).toHaveLength(1);
+    const crossing = routes[0].crossings[0].point;
+    expect(routes[0].crossings[0].withEdgeId).toBe(exit.id);
+    expect(routes[1].crossings).toEqual([expect.objectContaining({ point: crossing, withEdgeId: loop.id })]);
+    expect(validateRoutingResult([loop, exit], [], routes)).toEqual([]);
     // Crossings belong inside straight segments; turning on one visually merges
     // both cables into an ambiguous T-junction.
     expect(routes.every(route => !route.points.some(point => point.x === crossing.x && point.y === crossing.y))).toBe(true);
   });
 
-  it('keeps an adaptive third ordering only when it improves congested routing', () => {
+  it('routes a congested loop scene deterministically and validly', () => {
     const edges = [
       { id: 'a-loop', source: { x: 0, y: 0 }, target: { x: 0, y: 0 }, sourceNodeId: 'a', targetNodeId: 'b', sourceSide: 'east' as const, targetSide: 'east' as const,
         waypoints: [{ x: 32, y: -40 }, { x: -40, y: -40 }, { x: -40, y: 40 }, { x: 32, y: 40 }] },
       { id: 'b-exit', source: { x: 0, y: 8 }, target: { x: 100, y: 8 }, sourceNodeId: 'c', targetNodeId: 'd', sourceSide: 'west' as const, targetSide: 'west' as const },
       { id: 'c-independent', source: { x: 0, y: 300 }, target: { x: 200, y: 300 }, sourceNodeId: 'e', targetNodeId: 'f' },
     ];
-    const two = routeEdges(edges, [], { ripUpIterations: 2 });
-    const adaptive = routeEdges(edges, []);
-    const score = (routes: typeof adaptive) => [routes.filter(route => route.status === 'unroutable').length, routes.reduce((sum, route) => sum + route.crossings.length, 0)];
-    expect(score(adaptive)[0]).toBeLessThanOrEqual(score(two)[0]);
-    if (score(adaptive)[0] === score(two)[0]) expect(score(adaptive)[1]).toBeLessThanOrEqual(score(two)[1]);
-    expect(routeEdges(edges, [])).toEqual(adaptive);
+    const routes = routeEdges(edges, []);
+    expect(routes.every(route => route.status === 'routed' && !route.blocked)).toBe(true);
+    expect(validateRoutingResult(edges, [], routes)).toEqual([]);
+    expect(routeEdges(edges, [])).toEqual(routes);
   });
 
-  it('never turns on another cable', () => {
+  it('keeps a pin that sits on another cable and keeps the automatic cable straight', () => {
     const trunk = {
       id: 'a-trunk', source: { x: 100, y: -100 }, target: { x: 100, y: 200 }, sourceNodeId: 'top', targetNodeId: 'bottom',
       sourceSide: 'south' as const, targetSide: 'north' as const,
@@ -316,23 +318,22 @@ describe('ConnectCAD orthogonal routing', () => {
       id: 'b-turn', source: { x: 0, y: 0 }, target: { x: 220, y: 120 }, sourceNodeId: 'left', targetNodeId: 'right',
       sourceSide: 'east' as const, targetSide: 'west' as const, waypoints: [{ x: 100, y: 0 }],
     };
-    const routes = routeEdges([trunk, turningWaypoint], [], { ripUpIterations: 1 });
+    const routes = routeEdges([trunk, turningWaypoint], []);
 
-    expect(routes[0].status).toBe('routed');
-    expect(routes[1]).toMatchObject({ status: 'unroutable', points: [], crossings: [] });
+    // Cables are never hidden: the user's pin wins, the automatic trunk stays straight.
+    expect(routes[0]).toMatchObject({ status: 'routed', points: [trunk.source, trunk.target] });
+    expect(routes[1].status).toBe('routed');
+    expect(routes[1].points).toContainEqual(turningWaypoint.waypoints[0]);
   });
 
-  it('routes changed cables around cached cable occupancy', () => {
+  it('moves an overlapping cable off a parallel cable routed in the same pass', () => {
     const fixed = { id: 'fixed', source: { x: 0, y: 100 }, target: { x: 300, y: 100 }, sourceNodeId: 'a', targetNodeId: 'b' };
     const dynamic = { id: 'dynamic', source: { x: -80, y: 104 }, target: { x: 380, y: 104 }, sourceNodeId: 'c', targetNodeId: 'd' };
-    const route = routeEdges([dynamic], [], {
-      occupiedRoutes: [{ edge: fixed, points: [fixed.source, fixed.target] }],
-      ripUpIterations: 1,
-    })[0];
+    const [fixedRoute, route] = routeEdges([fixed, dynamic], []);
 
     expect(route.status).toBe('routed');
-    const dynamicSegments = route.points.slice(1).map((point, i) => ({ a: route.points[i], b: point }));
-    for (const segment of dynamicSegments) expect(['none', 'crossing']).toContain(segmentRelation(segment, { a: fixed.source, b: fixed.target }));
+    const segments = (points: typeof route.points) => points.slice(1).map((point, i) => ({ a: points[i], b: point }));
+    for (const a of segments(route.points)) for (const b of segments(fixedRoute.points)) expect(['none', 'crossing']).toContain(segmentRelation(a, b, 2));
   });
 
   it('uses separate horizontal and vertical tracks for parallel cables', () => {
@@ -370,12 +371,15 @@ describe('ConnectCAD orthogonal routing', () => {
     assertRoute(route.points, source, target);
   });
 
-  it('returns an explicit deterministic failure instead of a one-point fallback', () => {
+  it('draws an impossible cable as a deterministic blocked fallback instead of hiding it', () => {
     const enclosing: Node = { id: 'enclosing', label: 'Block', category: 'Custom', headerColor: '#000', position: { x: -100, y: 40 }, ports: [] };
     const edge = { id: 'impossible', source: { x: 0, y: 80 }, target: { x: 400, y: 80 }, sourceNodeId: 'source', targetNodeId: 'target' };
     const first = routeEdges([edge], [enclosing])[0], second = routeEdges([edge], [enclosing])[0];
     expect(first).toEqual(second);
-    expect(first).toMatchObject({ id: edge.id, status: 'unroutable', points: [], path: '', crossings: [] });
+    expect(first).toMatchObject({ id: edge.id, status: 'routed', blocked: true });
+    expect(first.points[0]).toEqual(edge.source);
+    expect(first.points.at(-1)).toEqual(edge.target);
+    expect(isOrthogonalPath(first.points)).toBe(true);
   });
 
   it('makes every routed segment finite and orthogonal', () => {

@@ -41,6 +41,29 @@ describe('port compatibility', () => {
     expect(portsAreCompatible(port('out-a', 'output'), port('out-b', 'output'))).toBe(false);
   });
 
+  it('refuses occupied inputs and used bidirectional ports instead of deleting cables, and warns on fan-out', () => {
+    const previous = useCanvasStore.getState();
+    const a = node('a', { x: 0, y: 0 }, 'output'), b = node('b', { x: 0, y: 200 }, 'output');
+    const target = node('target', { x: 400, y: 0 }, 'input'), other = node('other', { x: 400, y: 200 }, 'input');
+    const link = node('link', { x: 800, y: 0 }, 'bidirectional'), peer = node('peer', { x: 800, y: 200 }, 'bidirectional'), third = node('third', { x: 800, y: 400 }, 'bidirectional');
+    try {
+      useCanvasStore.setState({ nodes: [a, b, target, other, link, peer, third], edges: [], past: [], future: [] });
+      const store = useCanvasStore.getState();
+      expect(store.addEdge(a.id, a.ports[0].id, target.id, target.ports[0].id)).toBeUndefined();
+      const first = useCanvasStore.getState().edges;
+      expect(store.addEdge(b.id, b.ports[0].id, target.id, target.ports[0].id)).toMatch(/already has a cable/);
+      expect(useCanvasStore.getState().edges).toEqual(first);
+      // One output feeding two inputs is allowed, with a warning.
+      expect(store.addEdge(a.id, a.ports[0].id, other.id, other.ports[0].id)).toMatch(/feeds 2 cables/);
+      expect(useCanvasStore.getState().edges).toHaveLength(2);
+      expect(store.addEdge(link.id, link.ports[0].id, peer.id, peer.ports[0].id)).toBeUndefined();
+      expect(store.addEdge(third.id, third.ports[0].id, link.id, link.ports[0].id)).toMatch(/already has a cable/);
+      expect(useCanvasStore.getState().edges).toHaveLength(3);
+    } finally {
+      useCanvasStore.setState(previous, true);
+    }
+  });
+
   it('does not connect a bidirectional port to itself on click', () => {
     const previous = useCanvasStore.getState();
     const both = node('both', { x: 0, y: 0 }, 'bidirectional');

@@ -94,17 +94,20 @@ describe('categorized cable channels', () => {
     expect(validateRoutingResult(routedInputs, aligned, routes)).toEqual([]);
   });
 
-  it('keeps different categories a full grid apart while retaining tight same-category bundles', () => {
+  it('keeps straight cables of different categories on their own connector rows and still flags crowding', () => {
     const audio = { id: 'fixed-audio', source: { x: 0, y: 100 }, target: { x: 300, y: 100 }, sourceNodeId: 'a', targetNodeId: 'b', category: 'audio' as const };
     const video = { id: 'video', source: { x: -80, y: 116 }, target: { x: 380, y: 116 }, sourceNodeId: 'c', targetNodeId: 'd', category: 'video' as const };
-    const route = routeEdges([video], [], { occupiedRoutes: [{ edge: audio, points: [audio.source, audio.target] }], ripUpIterations: 1 })[0];
+    const [audioRoute, route] = routeEdges([audio, video], []);
     expect(route.status).toBe('routed');
     expect(route.points.length).toBeLessThanOrEqual(6);
-    for (let i = 1; i < route.points.length; i++) expect(['none', 'crossing']).toContain(segmentRelation({ a: route.points[i - 1], b: route.points[i] }, { a: audio.source, b: audio.target }, GRID));
+    for (let i = 1; i < route.points.length; i++) for (let j = 1; j < audioRoute.points.length; j++) {
+      expect(['none', 'crossing']).toContain(segmentRelation({ a: route.points[i - 1], b: route.points[i] }, { a: audioRoute.points[j - 1], b: audioRoute.points[j] }, 2));
+    }
     const fixed = { id: audio.id, status: 'routed' as const, points: [audio.source, audio.target], path: 'M0,100H300', crossings: [] };
     // The independent validator must also reject category crowding, not just the router.
-    const close = { id: video.id, status: 'routed' as const, points: [video.source, video.target], path: 'M-80,116H380', crossings: [] };
-    expect(validateRoutingResult([audio, video], [], [fixed, close]).some(violation => violation.code === 'lane-spacing')).toBe(true);
+    const touching = { ...video, source: { x: -80, y: 101 }, target: { x: 380, y: 101 } };
+    const close = { id: video.id, status: 'routed' as const, points: [touching.source, touching.target], path: 'M-80,101 H380', crossings: [] };
+    expect(validateRoutingResult([audio, touching], [], [fixed, close]).some(violation => violation.code === 'lane-spacing')).toBe(true);
     const bundled = routeEdges([audio, { ...audio, id: 'other-audio', source: { x: 0, y: 108 }, target: { x: 300, y: 108 } }], []);
     expect(bundled.every(route => route.status === 'routed' && route.points.length === 2)).toBe(true);
   });

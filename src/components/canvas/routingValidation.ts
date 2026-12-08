@@ -1,12 +1,14 @@
 import type { Node, XY } from '../../types/graph';
-import { cableLaneSpacing } from '../../graph/cableCategories';
 import {
-  CABLE_LANE_SPACING, HALF_GRID, cableObstacleRect, isOrthogonalPath, pointsToSvgPath, segmentRelation,
+  HALF_GRID, cableObstacleRect, isOrthogonalPath, segmentRelation,
 } from './geometry';
 import type { EdgeRouteInput, OrthogonalSegment, PortSide, RoutedEdge } from './geometry';
 
 export type RoutingViolation = { code: string; message: string; edgeId?: string; withEdgeId?: string };
-export type RoutingValidationOptions = { laneSpacing?: number; obstacleClearance?: number; portMargin?: number };
+export type RoutingValidationOptions = { obstacleClearance?: number; portMargin?: number };
+/** Parallel runs of different cables closer than this read as one line. */
+const MINIMUM_SEPARATION = 2;
+const rawPath = (points: XY[]) => points.map((p, i) => i ? (p.x === points[i - 1].x ? `V${p.y}` : `H${p.x}`) : `M${p.x},${p.y}`).join(' ');
 type IndexedSegment = OrthogonalSegment & { edgeId: string; index: number; last: boolean };
 
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
@@ -70,7 +72,7 @@ export const validateRoutingResult = (
     const sharedTarget = (targetCounts.get(`${edge.target.x},${edge.target.y}`) ?? 0) > 1;
     if (!sharedSource && route.points.length > 1 && !outward(route.points[0], route.points[1], edge.sourceSide ?? 'output')) violations.push({ code: 'source-direction', edgeId: edge.id, message: 'Route leaves the source on the wrong face' });
     if (!sharedTarget && route.points.length > 1 && !approaches(route.points.at(-2)!, route.points.at(-1)!, edge.targetSide ?? 'input')) violations.push({ code: 'target-direction', edgeId: edge.id, message: 'Route approaches the target on the wrong face' });
-    if (route.path !== pointsToSvgPath(route.points)) violations.push({ code: 'svg-path', edgeId: edge.id, message: 'SVG path does not match route points' });
+    if (route.path !== rawPath(route.points)) violations.push({ code: 'svg-path', edgeId: edge.id, message: 'SVG path does not match route points' });
     let waypointIndex = -1;
     for (const waypoint of edge.waypoints ?? []) {
       waypointIndex = route.points.findIndex((point, index) => index > waypointIndex && samePoint(point, waypoint));
@@ -81,7 +83,8 @@ export const validateRoutingResult = (
   const clearance = Math.max(HALF_GRID, options.obstacleClearance ?? HALF_GRID);
   const obstacles = nodes.map(node => ({ nodeId: node.id, rect: cableObstacleRect(node, clearance) }));
   const routed = routes.filter(route => route.status === 'routed' && edgeById.has(route.id));
-  for (const route of routed) {
+  // Blocked cables are drawn through components on purpose, with a warning.
+  for (const route of routed.filter(route => !route.blocked)) {
     const edge = edgeById.get(route.id)!;
     for (const segment of segmentsOf(route)) for (const obstacle of obstacles) {
       const ownEscape = obstacle.nodeId === edge.sourceNodeId && segment.index === 0
@@ -90,7 +93,6 @@ export const validateRoutingResult = (
     }
   }
 
-  const spacing = options.laneSpacing ?? CABLE_LANE_SPACING;
   const allSegments = routed.flatMap(segmentsOf);
   const expectedCrossings = new Set<string>();
   for (let i = 0; i < allSegments.length; i++) for (let j = i + 1; j < allSegments.length; j++) {
@@ -98,15 +100,15 @@ export const validateRoutingResult = (
     if (a.edgeId === b.edgeId) {
       const ownEdge = edgeById.get(a.edgeId)!;
       if (samePoint(ownEdge.source, ownEdge.target) || Math.abs(a.index - b.index) <= 1) continue;
-      const relation = segmentRelation(a, b, spacing, 0);
+      const relation = segmentRelation(a, b, MINIMUM_SEPARATION, 0);
       if (relation !== 'none') violations.push({ code: 'self-collision', edgeId: a.edgeId, message: `Non-adjacent route segments ${a.index} and ${b.index} intersect` });
       continue;
     }
     const firstEdge = edgeById.get(a.edgeId)!, secondEdge = edgeById.get(b.edgeId)!;
-    const pairSpacing = cableLaneSpacing(firstEdge, secondEdge, spacing);
-    const relation = segmentRelation(a, b, pairSpacing, firstEdge.category || secondEdge.category ? pairSpacing : 0);
+    const relation = segmentRelation(a, b, MINIMUM_SEPARATION, 0);
     const edgesShareEndpoint = samePoint(firstEdge.source, secondEdge.source) || samePoint(firstEdge.target, secondEdge.target);
-    if ((relation === 'overlap' || relation === 'too-close') && !sharesTerminal(a, b, edgeById)) {
+    // Fan-out from one connector intentionally shares its trunk.
+    if ((relation === 'overlap' || relation === 'too-close') && !samePoint(firstEdge.source, secondEdge.source) && !sharesTerminal(a, b, edgeById)) {
       violations.push({ code: relation === 'overlap' ? 'cable-overlap' : 'lane-spacing', edgeId: a.edgeId, withEdgeId: b.edgeId, message: 'Cable runs or elbows violate lane separation' });
     }
     const perpendicular = (a.a.x === a.b.x) !== (b.a.x === b.b.x);

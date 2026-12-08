@@ -42,7 +42,12 @@ interface CanvasState {
   reassignCategory: (from: string, to: string) => void;
   updateNode: (id: string, updates: Partial<Node>) => void;
   deleteNode: (id: string) => void;
-  addEdge: (sourceNodeId: string, sourcePortId: string, targetNodeId: string, targetPortId: string) => void;
+  /**
+   * Connects two ports. Never removes existing cables: returns a message when
+   * the connection is refused (occupied input / bidirectional port) or when it
+   * is accepted with a warning (one output feeding several cables).
+   */
+  addEdge: (sourceNodeId: string, sourcePortId: string, targetNodeId: string, targetPortId: string) => string | undefined;
   setEdgeWaypoints: (id: string, waypoints: XY[], snap?: boolean) => void;
   resetEdgeRoute: (id: string) => void;
   deleteEdge: (id: string) => void;
@@ -474,20 +479,34 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return { ...withHistory(s), nodes, edges, ...edgeSelection(s.selectedEdgeIds, edges), geometryRevision: s.geometryRevision + Number(geometryUpdate || edges.length !== s.edges.length) };
   }),
   deleteNode: id => set(s => s.nodes.some(node => node.id === id) ? ({ ...withHistory(s), nodes: s.nodes.filter(n => n.id !== id), edges: s.edges.filter(e => e.sourceNodeId !== id && e.targetNodeId !== id), selectedNodeId: null, selectedNodeIds: [], selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, geometryRevision: s.geometryRevision + 1 }) : s),
-  addEdge: (firstNodeId, firstPortId, secondNodeId, secondPortId) => set(s => {
-    if (firstNodeId === secondNodeId && firstPortId === secondPortId) return s;
-    const first = s.nodes.find(node => node.id === firstNodeId)?.ports.find(item => item.id === firstPortId);
-    const second = s.nodes.find(node => node.id === secondNodeId)?.ports.find(item => item.id === secondPortId);
-    if (!first || !second || !portsAreCompatible(first, second)) return s;
+  addEdge: (firstNodeId, firstPortId, secondNodeId, secondPortId) => {
+    const s = get();
+    if (firstNodeId === secondNodeId && firstPortId === secondPortId) return undefined;
+    const firstNode = s.nodes.find(node => node.id === firstNodeId), secondNode = s.nodes.find(node => node.id === secondNodeId);
+    const first = firstNode?.ports.find(item => item.id === firstPortId), second = secondNode?.ports.find(item => item.id === secondPortId);
+    if (!firstNode || !secondNode || !first || !second) return undefined;
+    if (!portsAreCompatible(first, second)) return `${first.label} and ${second.label} cannot be connected.`;
     const forward = canConnect(first, second);
     const sourceNodeId = forward ? firstNodeId : secondNodeId, sourcePortId = forward ? firstPortId : secondPortId;
     const targetNodeId = forward ? secondNodeId : firstNodeId, targetPortId = forward ? secondPortId : firstPortId;
     const source = forward ? first : second, target = forward ? second : first;
-    if (s.edges.some(edge => edge.sourceNodeId === sourceNodeId && edge.sourcePortId === sourcePortId && edge.targetNodeId === targetNodeId && edge.targetPortId === targetPortId)) return s;
-    const usesBidirectionalPort = (edge: Edge) => (source.side === 'bidirectional' && ((edge.sourceNodeId === sourceNodeId && edge.sourcePortId === sourcePortId) || (edge.targetNodeId === sourceNodeId && edge.targetPortId === sourcePortId))) || (target.side === 'bidirectional' && ((edge.sourceNodeId === targetNodeId && edge.sourcePortId === targetPortId) || (edge.targetNodeId === targetNodeId && edge.targetPortId === targetPortId)));
-    const edges = [...s.edges.filter(edge => (edge.targetNodeId !== targetNodeId || edge.targetPortId !== targetPortId) && !usesBidirectionalPort(edge)), { id: nanoid(8), sourceNodeId, sourcePortId, targetNodeId, targetPortId }];
-    return { ...withHistory(s), edges, ...edgeSelection(s.selectedEdgeIds, edges), geometryRevision: s.geometryRevision + 1 };
-  }),
+    const sourceNode = forward ? firstNode : secondNode, targetNode = forward ? secondNode : firstNode;
+    if (s.edges.some(edge => edge.sourceNodeId === sourceNodeId && edge.sourcePortId === sourcePortId && edge.targetNodeId === targetNodeId && edge.targetPortId === targetPortId)) return undefined;
+    const touches = (edge: Edge, nodeId: string, portId: string) => (edge.sourceNodeId === nodeId && edge.sourcePortId === portId) || (edge.targetNodeId === nodeId && edge.targetPortId === portId);
+    // An input takes exactly one cable, a bidirectional port one link. Refuse
+    // instead of silently deleting the cable that is already there.
+    if (s.edges.some(edge => edge.targetNodeId === targetNodeId && edge.targetPortId === targetPortId)
+      || (target.side === 'bidirectional' && s.edges.some(edge => touches(edge, targetNodeId, targetPortId)))) {
+      return `${targetNode.label} ${target.label} already has a cable. Delete or reconnect it first.`;
+    }
+    if (source.side === 'bidirectional' && s.edges.some(edge => touches(edge, sourceNodeId, sourcePortId))) {
+      return `${sourceNode.label} ${source.label} already has a cable. Delete or reconnect it first.`;
+    }
+    const fanOut = s.edges.filter(edge => edge.sourceNodeId === sourceNodeId && edge.sourcePortId === sourcePortId).length + 1;
+    const edges = [...s.edges, { id: nanoid(8), sourceNodeId, sourcePortId, targetNodeId, targetPortId }];
+    set({ ...withHistory(s), edges, ...edgeSelection(s.selectedEdgeIds, edges), geometryRevision: s.geometryRevision + 1 });
+    return fanOut > 1 ? `${sourceNode.label} ${source.label} now feeds ${fanOut} cables. Most signals need a splitter or distribution amplifier for that.` : undefined;
+  },
   setEdgeWaypoints: (id, waypoints, snap = true) => set(s => {
     const edge = s.edges.find(item => item.id === id);
     if (!edge || waypoints.length > 256) return s;
