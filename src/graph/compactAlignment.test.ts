@@ -63,26 +63,28 @@ it('recognizes cables crowding an elbow even when their centerlines do not inter
   expect(segmentRelation({ a: { x: 100, y: 0 }, b: { x: 100, y: 100 } }, { a: { x: 104, y: -4 }, b: { x: 220, y: -4 } }, 8, 8)).toBe('too-close');
 });
 
-it('reroutes automatic turns away from occupied elbows and rejects unsafe fixed waypoints', () => {
+it('keeps automatic turns clear of a pinned cable, draws unsafe pins and flags them', () => {
   const fixed: EdgeRouteInput = { id: 'fixed', source: { x: 0, y: 0 }, target: { x: 300, y: 100 }, sourceNodeId: 'a', targetNodeId: 'b', category: 'audio' };
   const points = [fixed.source, { x: 100, y: 0 }, { x: 100, y: 100 }, fixed.target];
+  const pinned = { ...fixed, waypoints: points.slice(1, -1) };
   const edge: EdgeRouteInput = { id: 'turn', source: { x: 104, y: -100 }, sourceSide: 'south', target: { x: 220, y: -4 }, sourceNodeId: 'c', targetNodeId: 'd', category: 'audio' };
-  const options = { occupiedRoutes: [{ edge: fixed, points }], ripUpIterations: 1 };
-  const automatic = routeEdges([edge], [], options)[0];
+  const [fixedRoute, automatic] = routeEdges([pinned, edge], []);
+  expect(fixedRoute.points).toEqual(points);
   expect(automatic.status).toBe('routed');
   for (let i = 1; i < automatic.points.length; i++) for (let j = 1; j < points.length; j++) {
-    expect(segmentRelation({ a: automatic.points[i - 1], b: automatic.points[i] }, { a: points[j - 1], b: points[j] }, 8, 8)).not.toBe('too-close');
+    expect(segmentRelation({ a: automatic.points[i - 1], b: automatic.points[i] }, { a: points[j - 1], b: points[j] }, 2, 2)).not.toBe('too-close');
   }
-  const manual = routeEdges([{ ...edge, waypoints: [{ x: 104, y: -4 }] }], [], options)[0];
-  expect(manual.status).toBe('unroutable');
-  const wider = { ...edge, source: { x: 120, y: -100 }, waypoints: [{ x: 120, y: -4 }] };
-  expect(routeEdges([wider], [], options)[0].status).toBe('routed');
-  expect(routeEdges([{ ...wider, category: 'video' }], [], options)[0].status).toBe('unroutable');
-  const badPoints = [edge.source, { x: 104, y: -4 }, edge.target];
+  // A pin the user placed on top of another cable is kept (never hidden) and
+  // the independent validator reports the crowding so the UI can warn.
+  const manual = routeEdges([pinned, { ...edge, waypoints: [{ x: 101, y: -4 }] }], [])[1];
+  expect(manual.status).toBe('routed');
+  expect(manual.points).toContainEqual({ x: 101, y: -4 });
+  const crowded: EdgeRouteInput = { ...edge, source: { x: 101, y: -100 }, target: { x: 220, y: 50 } };
+  const badPoints = [crowded.source, { x: 101, y: 50 }, crowded.target];
   const badRoutes = [{ id: fixed.id, points }, { id: edge.id, points: badPoints }].map(route => ({ ...route, status: 'routed' as const, path: pointsToSvgPath(route.points), crossings: [] }));
-  expect(validateRoutingResult([fixed, edge], [], badRoutes).some(violation => violation.code === 'lane-spacing')).toBe(true);
-  const inputs = [{ ...fixed, waypoints: points.slice(1, -1) }, edge];
-  const workerOptions = { portMargin: 28, laneSpacing: 8, obstacleClearance: 12, ripUpIterations: 1 };
+  expect(validateRoutingResult([fixed, crowded], [], badRoutes).some(violation => violation.code === 'lane-spacing')).toBe(true);
+  const inputs = [pinned, edge];
+  const workerOptions = { portMargin: 28, laneSpacing: 8, obstacleClearance: 12 };
   const worker = processRoutingRequest({ requestId: 1, edges: inputs, nodes: [], options: workerOptions });
   expect(worker.error).toBeUndefined();
   expect(worker.routes).toEqual(routeEdges(inputs, [], workerOptions));

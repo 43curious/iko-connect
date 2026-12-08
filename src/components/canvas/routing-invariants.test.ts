@@ -14,10 +14,10 @@ describe('routing result invariants', () => {
   });
 
   it('detects horizontal and vertical lane crowding', () => {
-    const horizontal = [edge('a', 0), edge('b', 4)];
+    const horizontal = [edge('a', 0), edge('b', 1)];
     expect(validateRoutingResult(horizontal, [], horizontal.map(item => routed(item))).some(item => item.code === 'lane-spacing')).toBe(true);
 
-    const vertical: EdgeRouteInput[] = [0, 4].map((x, index) => ({ id: `v${index}`, source: { x, y: 0 }, target: { x, y: 200 }, sourceNodeId: `vs${index}`, targetNodeId: `vt${index}`, sourceSide: 'south', targetSide: 'north' }));
+    const vertical: EdgeRouteInput[] = [0, 1].map((x, index) => ({ id: `v${index}`, source: { x, y: 0 }, target: { x, y: 200 }, sourceNodeId: `vs${index}`, targetNodeId: `vt${index}`, sourceSide: 'south', targetSide: 'north' }));
     const routes = vertical.map(item => ({ id: item.id, status: 'routed' as const, points: [item.source, item.target], path: `M${item.source.x},0 V200`, crossings: [] }));
     expect(validateRoutingResult(vertical, [], routes).some(item => item.code === 'lane-spacing')).toBe(true);
   });

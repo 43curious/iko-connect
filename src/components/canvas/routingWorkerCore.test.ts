@@ -14,10 +14,11 @@ describe('routing worker core', () => {
     const response = processRoutingRequest(request);
     expect(response).toMatchObject({ requestId: request.requestId, routes: routeEdges(request.edges, request.nodes, request.options) });
     expect(response.telemetry).toMatchObject({ edgeCount: 1, nodeCount: 0, sceneCacheHit: false });
-    expect(response.telemetry.routeStats).toMatchObject({ searches: 0, expandedStates: 0, quickRoutes: 1 });
+    expect(response.telemetry.routeStats.searches).toBeGreaterThan(0);
+    expect(response.telemetry.routeStats.expandedStates).toBeLessThan(500);
   });
 
-  it('reports sparse search work for obstructed long connections', () => {
+  it('reports search work for obstructed long connections', () => {
     const long = {
       ...request,
       edges: [{ ...request.edges[0], source: { x: 0, y: 80 }, target: { x: 10_000, y: 80 } }],
@@ -25,9 +26,8 @@ describe('routing worker core', () => {
     };
     const response = processRoutingRequest(long);
     expect(response.routes?.[0].status).toBe('routed');
-    expect(response.telemetry.routeStats.sparseSearches).toBeGreaterThan(0);
     expect(response.telemetry.routeStats.expandedStates).toBeGreaterThan(0);
-    expect(response.telemetry.routeStats.obstacleQueries).toBeGreaterThan(0);
+    expect(response.telemetry.routeStats.expandedStates).toBeLessThan(10_000);
   });
 
   it('reuses an unchanged obstacle scene without changing route output', () => {

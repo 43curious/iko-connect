@@ -5,7 +5,6 @@ export type WorkerRouteOptions = {
   portMargin: number;
   laneSpacing: number;
   obstacleClearance: number;
-  ripUpIterations?: number;
 };
 
 export type RoutingWorkerRequest = {

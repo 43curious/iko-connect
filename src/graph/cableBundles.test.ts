@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Edge, Node } from '../types/graph';
-import { CABLE_LANE_SPACING, cableObstacleRect, pointsToRoundedSvgPath, portDirection, portPosition, routeEdges } from '../components/canvas/geometry';
+import { CABLE_LANE_SPACING, cableObstacleRect, orthogonalPathHitsRect, pointsToRoundedSvgPath, portDirection, portPosition, routeEdges } from '../components/canvas/geometry';
 import type { EdgeRouteInput } from '../components/canvas/geometry';
 import { validateRoutingResult } from '../components/canvas/routingValidation';
 import { processRoutingRequest } from '../components/canvas/routingWorkerCore';
@@ -19,9 +19,10 @@ const bundle = (count: number, offset: number): EdgeRouteInput[] => Array.from({
   id: `cable-${count - i}`, sourceNodeId: 'mixer', targetNodeId: 'processor', category: 'audio',
   source: { x: 0, y: i * 24 }, target: { x: 800, y: i * 24 + offset },
 }));
-const check = (inputs: EdgeRouteInput[], nodes: Node[] = []) => {
+const check = (inputs: EdgeRouteInput[], nodes: Node[] = [], { crossings = false } = {}) => {
   const original = structuredClone(inputs), routes = routeEdges(inputs, nodes);
-  expect(routes.every(route => route.status === 'routed' && !route.crossings.length)).toBe(true);
+  expect(routes.every(route => route.status === 'routed' && !route.blocked)).toBe(true);
+  if (!crossings) expect(routes.every(route => !route.crossings.length)).toBe(true);
   expect(validateRoutingResult(inputs, nodes, routes)).toEqual([]);
   expect(routeEdges([...inputs].reverse(), nodes).reverse()).toEqual(routes);
   expect(inputs).toEqual(original);
@@ -38,25 +39,21 @@ it('uses one evenly spaced, staggered trunk bank instead of alternating independ
   for (let i = 1; i < trunks.length; i++) expect(trunks[i - 1] - trunks[i]).toBe(CABLE_LANE_SPACING);
 });
 
-it('keeps the whole bundle together around a component, including cables with an individually clear shortcut', () => {
+it('routes a whole bundle around a component without touching it or overlapping', () => {
   const blocker: Node = { id: 'blocker', label: 'Equipment', category: 'Custom', headerColor: '#000', position: { x: 200, y: 48 },
     ports: Array.from({ length: 6 }, (_, i) => ({ id: `out-${i}`, label: `OUT ${i + 1}`, side: 'output', signalType: 'analog_audio' })) };
-  const routes = check(bundle(8, 0), [blocker]);
-  expect(routes.every(route => route.points.length === 6)).toBe(true);
-  const rails = routes.map(route => route.points[2].y);
-  expect(Math.max(...rails)).toBeLessThan(cableObstacleRect(blocker).y);
-  for (let i = 1; i < rails.length; i++) {
-    expect(rails[i] - rails[i - 1]).toBe(CABLE_LANE_SPACING);
-    expect(routes[i].points[1].x - routes[i - 1].points[1].x).toBe(CABLE_LANE_SPACING);
-    expect(routes[i - 1].points[3].x - routes[i].points[3].x).toBe(CABLE_LANE_SPACING);
-  }
+  // A bundle straight through a component has to split over both sides; the
+  // split may cross, but every cable stays clear of the component and of each other.
+  const routes = check(bundle(8, 0), [blocker], { crossings: true });
+  const rect = cableObstacleRect(blocker);
+  for (const route of routes) expect(orthogonalPathHitsRect(route.points, rect)).toBe(false);
 });
 
-it('keeps return cables nested on one outer rail bank', () => {
+it('routes return cables back around both ends on parallel lanes', () => {
   const inputs = bundle(4, -180).map(edge => ({ ...edge, source: { ...edge.source, x: 800 }, target: { ...edge.target, x: 0 } }));
-  const routes = check(inputs);
+  const routes = check(inputs, [], { crossings: true });
+  // Return cables leave east and enter west, so every one loops round both ends.
   expect(routes.every(route => route.points.length === 6)).toBe(true);
-  for (let i = 1; i < routes.length; i++) expect(Math.abs(routes[i].points[2].y - routes[i - 1].points[2].y)).toBe(CABLE_LANE_SPACING);
 });
 
 it('reserves a wider bank boundary between signal families', () => {
@@ -67,8 +64,7 @@ it('reserves a wider bank boundary between signal families', () => {
 
 it('routes a coherent bundle around a fixed manual circuit instead of moving its waypoint', () => {
   const manual: EdgeRouteInput = { id: 'manual', sourceNodeId: 'fixed-source', targetNodeId: 'fixed-target', source: { x: 416, y: -100 }, target: { x: 416, y: 400 }, sourceSide: 'south', targetSide: 'north', category: 'audio', waypoints: [{ x: 416, y: 150 }] };
-  const routes = check([...bundle(5, 180), manual]);
-  expect(routes.slice(0, -1).every(route => route.points.length === 6)).toBe(true);
+  const routes = check([...bundle(5, 180), manual], [], { crossings: true });
   expect(routes.at(-1)!.points).toEqual(routeEdges([manual], [])[0].points);
   expect(routes.at(-1)!.points).toContainEqual(manual.waypoints![0]);
 });

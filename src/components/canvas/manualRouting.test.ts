@@ -29,7 +29,7 @@ describe('manual cable editing', () => {
   it('keeps connector directions and draws pins that the automatic router rejects', () => {
     const input = { id: 'manual', source: { x: -80, y: 24 }, target: { x: 640, y: 144 }, sourceNodeId: 'source', targetNodeId: 'target', waypoints: [{ x: 128, y: 48 }] };
     const blocker: Node = { id: 'blocker', label: 'Blocker', category: 'Custom', headerColor: '#000', position: { x: 0, y: 0 }, ports: [] };
-    expect(routeEdges([input], [blocker])[0].status).toBe('unroutable');
+    expect(routeEdges([input], [blocker])[0]).toMatchObject({ status: 'routed', blocked: true });
     const manual = routeManualConnection(input);
     expect(manual.points).toContainEqual(input.waypoints[0]);
     expect(manual.path).toContain('V48');
