@@ -2,6 +2,7 @@ import { test, expect, diagram } from './fixtures';
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { registerVerified } from './mail';
 
 test('proxy IP throttling survives spoofed forwarded-for headers and separates real clients', async ({ playwright }) => {
   const api = await playwright.request.newContext({baseURL:'https://localhost:4361',ignoreHTTPSErrors:true,storageState:{cookies:[],origins:[]}});
@@ -26,7 +27,7 @@ test('recover, change password, revoke devices and delete all account data throu
   const anonymous = await browser.newContext({ baseURL: 'https://localhost:4361', ignoreHTTPSErrors: true, storageState: { cookies: [], origins: [] } });
   const email = `${crypto.randomUUID()}@example.test`, password = 'Original-test-password-123', replacement = 'Recovered-test-password-456', changed = 'Changed-test-password-789';
   try {
-    await context.request.post('/register/', { headers: { Origin: 'https://localhost:4361' }, form: { email, displayName: 'Lifecycle test', password, confirmation: password } });
+    await registerVerified(context.request, email, password, 'Lifecycle test');
     const csrf = (await (await context.request.get('/app/')).text()).match(/name="iko-csrf" content="([^"]+)"/)![1];
     const headers = { Origin: 'https://localhost:4361', 'X-CSRF-Token': csrf };
     const project = await (await context.request.post('/api/projects', { headers, data: { title: 'Account project', document: diagram() } })).json();

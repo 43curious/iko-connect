@@ -31,8 +31,9 @@ function replacePassword(user: Account, passwordHash: string, token?: string) {
   try {
     if (token && !database.prepare('DELETE FROM password_resets WHERE token_hash = ? AND user_id = ? AND expires_at > ? RETURNING user_id')
       .get(digest(token), user.id, Date.now())) { database.exec('ROLLBACK'); return false; }
-    const changed = database.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?')
-      .run(passwordHash, Date.now(), user.id, user.password_hash).changes;
+    // A reset link arrived by email, so it also proves the address.
+    const changed = database.prepare(`UPDATE users SET password_hash = ?, updated_at = ?${token ? ', email_verified_at = COALESCE(email_verified_at, ?)' : ''} WHERE id = ? AND password_hash = ?`)
+      .run(...(token ? [passwordHash, Date.now(), Date.now(), user.id, user.password_hash] : [passwordHash, Date.now(), user.id, user.password_hash])).changes;
     if (!changed) { database.exec('ROLLBACK'); return false; }
     database.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
     database.prepare('DELETE FROM password_resets WHERE user_id = ?').run(user.id);

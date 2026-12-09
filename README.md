@@ -14,7 +14,7 @@ npx playwright install --with-deps
 npm run test:browser
 ```
 
-Development uses a local SQLite database at `.data/iko-connect.sqlite`. Override it with `IKO_DATABASE_PATH`. Production builds use Astro's standalone Node adapter; deploy the generated Node server with persistent storage for SQLite, or replace `src/server/db.ts` with a managed database adapter before scaling to multiple instances.
+Development uses a local SQLite database at `.data/iko-connect.sqlite`. Override it with `IKO_DATABASE_PATH`. Production builds use Astro's standalone Node adapter. Run exactly one instance, with the SQLite file on a local persistent disk and daily backups (`npm run backup`); it cannot scale horizontally. See [One instance, one SQLite file](OPERATIONS.md#one-instance-one-sqlite-file) for what that means for deploys and when to move to a database server.
 
 Use Node 24 or newer. [OPERATIONS.md](OPERATIONS.md) covers persistent Docker
 deployment, scheduled SQLite backups, restoring to a fresh path, health checks
@@ -43,6 +43,11 @@ Routes:
 - `/app/account/` — password, device sessions, and account deletion
 
 ## Account recovery and deletion
+
+**Creating an account** sends a confirmation link by email. Until it is opened
+and confirmed, the account only reaches a page that can resend the link or sign
+out; links expire after 24 hours and unconfirmed accounts are removed after 7
+days. Production servers need mail configured before anyone can register.
 
 **Forgot your password?** on the sign-in page sends a single-use reset link that
 expires after 30 minutes. Resetting or changing a password signs out every device

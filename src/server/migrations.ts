@@ -65,6 +65,17 @@ CREATE INDEX password_resets_expiry ON password_resets(expires_at);` },
 ALTER TABLE project_shares ADD COLUMN snapshot_schema_version INTEGER;
 ALTER TABLE project_shares ADD COLUMN routes TEXT;
 ALTER TABLE project_shares ADD COLUMN published_at INTEGER;` },
+// Accounts that existed before verification count as verified.
+{ version: 6, sql: `ALTER TABLE users ADD COLUMN email_verified_at INTEGER;
+UPDATE users SET email_verified_at = created_at;
+CREATE TABLE email_verifications (
+ token_hash TEXT PRIMARY KEY,
+ user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL,
+ created_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX email_verifications_user ON email_verifications(user_id);
+CREATE INDEX email_verifications_expiry ON email_verifications(expires_at);` },
 ];
 
 /** Adopt legacy databases and apply each upgrade atomically. Unknown future schemas fail closed. */

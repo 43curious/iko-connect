@@ -16,6 +16,8 @@ describe('database upgrades and recovery', () => {
       db.prepare("INSERT INTO projects VALUES ('project','user','Title',?,1,3,100,1,1)").run(document);
       migrateDatabase(db); migrateDatabase(db);
       expect(db.prepare('SELECT document, revision FROM projects').get()).toEqual({document,revision:3});
+      // Accounts from before email verification count as verified.
+      expect(db.prepare('SELECT email_verified_at FROM users').get()).toEqual({ email_verified_at: 1 });
       expect(db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()?.count).toBe(migrations.length);
     } finally { db.close(); }
   });
@@ -33,7 +35,7 @@ describe('database upgrades and recovery', () => {
     let db = new DatabaseSync(source);
     try {
       migrateDatabase(db); db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0');
-      db.exec("INSERT INTO users VALUES ('user','private@example.test','Name','hash',1,1)");
+      db.exec("INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, email_verified_at) VALUES ('user','private@example.test','Name','hash',1,1,1)");
       const document=JSON.stringify({nodes:[{id:'node',ports:[{id:'port'}]}],edges:[{id:'cable',sourcePortId:'port',waypoints:[{x:32,y:64}]}]});
       db.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, 1, 7, 2, 1, 1)').run('project','user','Title',document);
       db.prepare('INSERT INTO user_libraries VALUES (?, ?, 4, 1)').run('user','{"presets":[]}');

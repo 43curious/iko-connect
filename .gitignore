@@ -31,3 +31,7 @@ pnpm-debug.log*
 test-results/
 playwright-report/
 .test-auth/
+
+# profiler output
+*.cpuprofile
+*.heapprofile

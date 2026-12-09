@@ -29,10 +29,11 @@ export const allowAuthAttempt = (address: string, now = Date.now(), limit = AUTH
   return row.attempts <= limit ? 0 : Math.ceil((row.expires_at - now) / 1000);
 };
 
-export type AuthUser = { id: string; email: string; displayName: string };
+/** emailVerified is false until the address is confirmed; such sessions only reach /verify-email/. */
+export type AuthUser = { id: string; email: string; displayName: string; emailVerified: boolean };
 export type AuthSession = { user: AuthUser; csrfToken: string; expiresAt: number };
 
-type UserRow = { id: string; email: string; display_name: string; password_hash: string };
+type UserRow = { id: string; email: string; display_name: string; password_hash: string; email_verified_at: number | null };
 type SessionRow = UserRow & { csrf_token: string; expires_at: number };
 
 const tokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -70,14 +71,15 @@ export const verifyPassword = async (password: string, encoded?: string) => {
   } catch { return false; }
 };
 
-export const createUser = async (input: { email: string; displayName: string; password: string }) => {
+/** New accounts are unverified unless `verified` (a server that cannot send email, in development). */
+export const createUser = async (input: { email: string; displayName: string; password: string; verified?: boolean }) => {
   const valid = validateRegistration(input);
   if ('error' in valid) return valid;
   const id = randomUUID(), now = Date.now(), passwordHash = await hashPassword(valid.password);
   try {
-    database.prepare('INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, valid.email, valid.displayName, passwordHash, now, now);
-    return { user: { id, email: valid.email, displayName: valid.displayName } satisfies AuthUser } as const;
+    database.prepare('INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, valid.email, valid.displayName, passwordHash, now, now, input.verified ? now : null);
+    return { user: { id, email: valid.email, displayName: valid.displayName, emailVerified: !!input.verified } satisfies AuthUser } as const;
   } catch (error) {
     if (String(error).includes('UNIQUE')) return { error: 'Unable to create the account with those details.' } as const;
     throw error;
@@ -86,9 +88,9 @@ export const createUser = async (input: { email: string; displayName: string; pa
 
 export const authenticateUser = async (emailInput: string, password: string) => {
   const email = normalizeEmail(emailInput);
-  const row = database.prepare('SELECT id, email, display_name, password_hash FROM users WHERE email = ?').get(email) as UserRow | undefined;
+  const row = database.prepare('SELECT id, email, display_name, password_hash, email_verified_at FROM users WHERE email = ?').get(email) as UserRow | undefined;
   const valid = await verifyPassword(password, row?.password_hash);
-  return valid && row ? { id: row.id, email: row.email, displayName: row.display_name } satisfies AuthUser : null;
+  return valid && row ? { id: row.id, email: row.email, displayName: row.display_name, emailVerified: row.email_verified_at != null } satisfies AuthUser : null;
 };
 
 const cookieOptions = (expires: Date) => ({
@@ -111,11 +113,11 @@ export const createSession = (userId: string, cookies: AstroCookies) => {
 export const readSession = (cookies: AstroCookies): AuthSession | null => {
   const token = cookies.get(SESSION_COOKIE)?.value;
   if (!token) return null;
-  const row = database.prepare(`SELECT users.id, users.email, users.display_name, users.password_hash, sessions.csrf_token, sessions.expires_at
+  const row = database.prepare(`SELECT users.id, users.email, users.display_name, users.password_hash, users.email_verified_at, sessions.csrf_token, sessions.expires_at
     FROM sessions JOIN users ON users.id = sessions.user_id WHERE sessions.token_hash = ? AND sessions.expires_at > ?`)
     .get(tokenHash(token), Date.now()) as SessionRow | undefined;
   if (!row) { cookies.delete(SESSION_COOKIE, { path: '/' }); return null; }
-  return { user: { id: row.id, email: row.email, displayName: row.display_name }, csrfToken: row.csrf_token, expiresAt: row.expires_at };
+  return { user: { id: row.id, email: row.email, displayName: row.display_name, emailVerified: row.email_verified_at != null }, csrfToken: row.csrf_token, expiresAt: row.expires_at };
 };
 
 export const destroySession = (cookies: AstroCookies) => {
