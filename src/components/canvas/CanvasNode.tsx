@@ -14,6 +14,8 @@ type Props = {
   touchTargets?: boolean;
   reconnecting?: boolean;
   connection?: { nodeId: string; port: Port };
+  /** Outputs of this device that feed more than one cable, by port id. */
+  fanOut?: ReadonlyMap<string, number>;
   /** Large diagram at low zoom: draw the device outline and name only. */
   overview?: boolean;
   onPortDown: (node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => void;
@@ -21,7 +23,7 @@ type Props = {
   onPortClick: (node: Node, port: Port) => void;
 };
 
-function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, overview = false, onPortDown, onPortUp, onPortClick }: Props) {
+function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, fanOut, overview = false, onPortDown, onPortUp, onPortClick }: Props) {
   const updateNode = useCanvasStore(s => s.updateNode);
   const selectNode = useCanvasStore(s => s.selectNode);
   const setDraggingNode = useCanvasStore(s => s.setDraggingNode);
@@ -79,7 +81,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
   const dot = (port: Port, x: number, y: number) => {
     const active = connection?.nodeId === node.id && connection.port.id === port.id;
     const connectionState = !connection ? undefined : active ? 'active' : portsAreCompatible(connection.port, port) ? 'compatible' : 'incompatible';
-    return <ConnectionDot port={port} x={x} y={y} touchTarget={touchTargets && !readOnly} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
+    return <ConnectionDot port={port} x={x} y={y} fanOut={fanOut?.get(port.id)} touchTarget={touchTargets && !readOnly} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
   };
 
   const ethernetRail = (ports: Port[]) => {

@@ -167,6 +167,7 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-beha
 .route-editor-actions button[aria-pressed="true"] { background: var(--muted); }
 .route-editor p { margin: 12px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.6; }
 .route-editor p.route-editor-warning { color: var(--destructive); }
+.connection-info .fan-out-note { margin: 10px 0 0; padding: 8px 10px; border-radius: 6px; color: #92400e; background: #fffbeb; font-size: 12px; line-height: 1.4; }
 .cable-selection-box { fill: #2563eb; fill-opacity: .08; stroke: #2563eb; stroke-width: 1; stroke-dasharray: 4 3; }
 .cable-end { fill: white; stroke: #2563eb; stroke-width: 2; cursor: crosshair; }
 .cable-end:hover, .cable-end:focus-visible { fill: #dbeafe; stroke-width: 3; outline: none; }

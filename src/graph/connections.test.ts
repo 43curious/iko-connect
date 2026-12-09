@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { reconnectCables } from './connections';
+import { fanOutByNode, reconnectCables } from './connections';
 import { useCanvasStore } from '../store/canvasStore';
 import { canvasDataFromState, normalizeCanvasData } from '../store/canvasDocument';
 import type { Edge, Node, Port } from '../types/graph';
@@ -154,5 +154,15 @@ describe('cables following I/O direction edits', () => {
       store.updateNode(source.id, { ports: source.ports });
       expect(useCanvasStore.getState().edges).toEqual(edges);
     } finally { useCanvasStore.setState(previous, true); }
+  });
+});
+
+describe('fan-out', () => {
+  it('lists only outputs feeding more than one cable', () => {
+    const edges = [
+      { sourceNodeId: 'a', sourcePortId: 'out-1' }, { sourceNodeId: 'a', sourcePortId: 'out-1' }, { sourceNodeId: 'a', sourcePortId: 'out-1' },
+      { sourceNodeId: 'a', sourcePortId: 'out-2' }, { sourceNodeId: 'b', sourcePortId: 'out-1' },
+    ];
+    expect(fanOutByNode(edges)).toEqual(new Map([['a', new Map([['out-1', 3]])]]));
   });
 });

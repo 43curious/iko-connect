@@ -79,3 +79,18 @@ export const reconnectCables = (nodes: Node[], edges: Edge[], ids: string[], end
   }
   return result;
 };
+
+/** Output connectors that feed more than one cable, by node id then port id. */
+export const fanOutByNode = (edges: readonly Pick<Edge, 'sourceNodeId' | 'sourcePortId'>[]) => {
+  const counts = new Map<string, Map<string, number>>();
+  for (const edge of edges) {
+    const ports = counts.get(edge.sourceNodeId) ?? counts.set(edge.sourceNodeId, new Map()).get(edge.sourceNodeId)!;
+    ports.set(edge.sourcePortId, (ports.get(edge.sourcePortId) ?? 0) + 1);
+  }
+  const shared = new Map<string, Map<string, number>>();
+  for (const [nodeId, ports] of counts) {
+    const fanned = new Map([...ports].filter(([, count]) => count > 1));
+    if (fanned.size) shared.set(nodeId, fanned);
+  }
+  return shared;
+};
