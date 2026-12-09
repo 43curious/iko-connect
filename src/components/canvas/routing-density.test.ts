@@ -20,4 +20,18 @@ describe('dense cross-row routing', () => {
     const { nodes, edges } = crossRowScene(100, 300);
     expect(validateRoutingResult(edges, nodes, routeEdges(edges, nodes))).toEqual([]);
   });
+
+  // Issue #11: past what any real rack holds, a few cables still share lanes.
+  // These ceilings record the current quality so it can only improve.
+  it('keeps residual conflicts bounded at 1,000 cross-row cables', { timeout: 30_000 }, () => {
+    const { nodes, edges } = crossRowScene(250, 1000);
+    const routes = routeEdges(edges, nodes);
+    expect(routes.filter(route => route.blocked)).toEqual([]);
+    const counts: Record<string, number> = {};
+    for (const violation of validateRoutingResult(edges, nodes, routes)) counts[violation.code] = (counts[violation.code] ?? 0) + 1;
+    expect(counts['cable-overlap'] ?? 0).toBeLessThanOrEqual(36);
+    expect(counts['turn-on-crossing'] ?? 0).toBeLessThanOrEqual(72);
+    expect(counts['lane-spacing'] ?? 0).toBe(0);
+    expect(Object.keys(counts).filter(code => !['cable-overlap', 'turn-on-crossing', 'lane-spacing'].includes(code))).toEqual([]);
+  });
 });
