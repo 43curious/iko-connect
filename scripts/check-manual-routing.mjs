@@ -14,7 +14,7 @@ page.on('response', response => { if (response.request().method() === 'PUT') wri
 let projectId, csrf;
 const device = (id, x, y, side) => ({ id, label: id, category: 'Video', headerColor: '#3b82f6', position: { x, y }, ports: [1, 2].map(i => ({ id: `${side}-${i}`, label: `SDI ${i}`, side, signalType: 'sdi' })) });
 const project = async () => (await context.request.get(new URL(`/api/projects/${projectId}`, base).href)).json();
-const waitRouted = () => page.waitForFunction(() => document.querySelectorAll('.cable-layer .edge path').length === 3 && !document.querySelector('.routing-badge') && !document.querySelector('.edge-unroutable'));
+const waitRouted = () => page.waitForFunction(() => document.querySelectorAll('.cable-layer .edge .edge-stroke').length === 1 && !document.querySelector('.routing-badge') && !document.querySelector('.edge-unroutable'));
 const waitPins = async expected => {
   for (let i = 0; i < 100; i++) {
     const saved = await project();
@@ -56,17 +56,17 @@ try {
   assert(projectId, 'Temporary project creation failed');
   const nodes = [device('Source', 0, 240, 'output'), device('Target', 720, 384, 'input'), device('Blocker', 432, 600, 'output')];
   const edge = { id: 'cable', label: 'Test cable', sourceNodeId: 'Source', sourcePortId: 'output-1', targetNodeId: 'Target', targetPortId: 'input-1' };
-  const document = { nodes, edges: [edge], spaces: [], vlans: [], viewport: { x: 80, y: 0, zoom: 1 } };
+  const document = { nodes, edges: [edge], spaces: [], vlans: [], viewport: { x: 80, y: 0, zoom: 1 }, routing: 'manual' };
   const stored = await context.request.put(new URL(`/api/projects/${projectId}`, base).href, { headers: { Origin: base.origin, 'X-CSRF-Token': csrf }, data: { document, revision: 1 } });
   assert.equal(stored.status(), 200);
   await page.goto(created.url());
   await page.getByRole('textbox', { name: 'Search catalog' }).waitFor(); await waitRouted();
   const routingSwitch = page.getByRole('switch', { name: 'Automatic routing', exact: true });
-  assert.equal(await routingSwitch.isChecked(), false, 'Automatic routing should default to off');
+  assert.equal(await routingSwitch.isChecked(), false, 'A manual document should open with automatic routing off');
   assert.equal(await page.evaluate(() => localStorage.getItem('iko-connect-automatic-routing')), null, 'Fresh browser unexpectedly has a routing preference');
-  assert.equal(await page.evaluate(() => performance.getEntriesByName('iko-connect:cable-routing').length), 0, 'Default mode ran a routing Worker job');
+  assert.equal(await page.evaluate(() => performance.getEntriesByName('iko-connect:cable-routing').length), 0, 'Manual mode ran a routing Worker job');
   await page.reload(); await waitRouted();
-  assert.equal(await routingSwitch.isChecked(), false, 'Refresh enabled automatic routing without opting in');
+  assert.equal(await routingSwitch.isChecked(), false, 'Refresh enabled automatic routing on a manual document');
   assert.equal(await page.evaluate(() => performance.getEntriesByName('iko-connect:cable-routing').length), 0);
   await page.getByRole('button', { name: 'Hide sidebar', exact: true }).click();
   const pathBeforeSelect = await page.locator('.cable-layer .edge path').first().getAttribute('d');
@@ -131,19 +131,22 @@ try {
   assert.equal(await page.evaluate(() => performance.getEntriesByName('iko-connect:cable-routing').length), 0, 'Manual editing invoked the automatic router');
   await routingSwitch.check(); await waitRouted();
   await place({ x: 528, y: 672 });
-  await page.locator('.edge-unroutable').waitFor();
-  await page.getByText('Route blocked.', { exact: false }).waitFor();
+  await page.locator('.edge-blocked').waitFor();
+  await page.getByText('This cable cannot avoid every component', { exact: false }).waitFor();
   assert.equal(await page.locator('.route-bend').count(), 3, 'Blocked route lost its editing handles');
-  assert.equal(await page.locator('.route-edit-guide').count(), 1);
+  assert.equal(await page.locator('.edge-blocked .edge-stroke').getAttribute('stroke-dasharray'), '6 4', 'Blocked cable is not drawn dashed');
   const blockedPins = await readHandles(); await waitPins(blockedPins);
   await routingSwitch.uncheck(); await waitRouted();
+  // The routing mode is saved in the document: wait for it before reloading.
+  for (let i = 0; i < 100 && (await project()).document.routing !== 'manual'; i++) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await project()).document.routing, 'manual', 'Turning automatic routing off was not saved');
   assert.equal(await page.getByRole('button', { name: 'Clear bends', exact: true }).count(), 1);
   assert.deepEqual((await project()).document.edges[0].waypoints, blockedPins, 'Toggle changed manual pins');
   assert.match(await page.locator('.cable-layer .edge path').last().getAttribute('d'), /H528 V672/, 'Disabled router did not draw the blocked pin');
   await page.reload(); await waitRouted();
   assert.equal(await routingSwitch.isChecked(), false, 'Refresh re-enabled automatic routing');
   assert.equal(await page.evaluate(() => performance.getEntriesByName('iko-connect:cable-routing').length), 0, 'Disabled router still ran a Worker job');
-  await routingSwitch.check(); await page.locator('.edge-unroutable').waitFor();
+  await routingSwitch.check(); await page.locator('.edge-blocked').waitFor();
   await edit();
   assert.deepEqual(await readHandles(), blockedPins, 'Re-enabling routing moved pins');
   await page.locator('.route-bend').nth(blockedPins.findIndex(p => p.x === 528 && p.y === 672)).focus();
@@ -182,9 +185,9 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Add bend', exact: true }).count(), 0);
   assert.equal(await page.locator('.route-bend').count(), 0);
   assert.deepEqual(errors, [], 'Browser errors');
-  console.log('First-click/keyboard cable editing, no route change on selection, automatic routing off by default, no Worker jobs during manual editing, opt-in persistence, mobile controls, cancellation, undo/redo, blocked-route recovery, autosave/reload/reset, SVG export, and read-only guards passed.');
+  console.log('First-click/keyboard cable editing, no route change on selection, manual documents open with automatic routing off, no Worker jobs during manual editing, opt-in persistence, mobile controls, cancellation, undo/redo, blocked-route recovery, autosave/reload/reset, SVG export, and read-only guards passed.');
 } catch (error) {
-  console.error('Manual routing failure:', { writes, errors, ...await page.evaluate(id => ({ status: document.querySelector('.save-status')?.getAttribute('aria-label'), panel: document.querySelector('.connection-info')?.textContent, draft: localStorage.getItem(`iko-connect-draft:${id}`) }), projectId) });
+  console.error('Manual routing failure:', { writes, errors, ...(await page.evaluate(id => ({ status: document.querySelector('.save-status')?.getAttribute('aria-label'), panel: document.querySelector('.connection-info')?.textContent, draft: localStorage.getItem(`iko-connect-draft:${id}`) }), projectId).catch(() => ({}))) });
   if (screenshots) { await mkdir(screenshots, { recursive: true }); await page.screenshot({ path: join(screenshots, 'manual-routing-failure.png') }); }
   throw error;
 } finally {

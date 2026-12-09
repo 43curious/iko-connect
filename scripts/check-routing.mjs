@@ -16,7 +16,7 @@ const project = async () => (await context.request.get(new URL(`/api/projects/${
 const positions = nodes => nodes.map(node => [node.id, node.position]).sort(([a], [b]) => a.localeCompare(b));
 const waitSaved = () => page.getByRole('status', { name: 'Project saved', exact: true }).waitFor();
 const waitRouted = rounded => page.waitForFunction(rounded => {
-  const paths = [...document.querySelectorAll('.cable-layer .edge path:nth-of-type(3)')];
+  const paths = [...document.querySelectorAll('.cable-layer .edge .edge-stroke')];
   return paths.length === 16 && (!rounded || paths.every(path => (path.getAttribute('d').match(/Q/g) ?? []).length === 4))
     && !document.querySelector('.routing-badge') && !document.querySelector('.edge-unroutable');
 }, rounded);
