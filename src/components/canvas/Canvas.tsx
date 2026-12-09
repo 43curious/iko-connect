@@ -33,7 +33,7 @@ import { insertRouteWaypoint, ManualRouteCache, moveRouteWaypoint, nearestRouteP
 import { Button, buttonVariants } from '../ui/button';
 import { Switch } from '../ui/switch';
 import { NativeSelect, NativeSelectOption, NativeSelectOptGroup } from '../ui/native-select';
-import { ArrowLeft, Check, CloudOff, LoaderCircle, Undo2, Redo2, X, Plus, Minus, Maximize2 } from 'lucide-react';
+import { ArrowLeft, Check, CloudOff, FileDown, LoaderCircle, Printer, Undo2, Redo2, X, Plus, Minus, Maximize2 } from 'lucide-react';
 
 type Endpoint = { node: Node; port: Port };
 type Draft = (Endpoint & { to: XY }) | null;
@@ -760,6 +760,23 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       return clone;
     } finally { flushSync(() => setExportAll(false)); }
   }, []);
+  /** Read-only export: the whole diagram as SVG, or printed (save as PDF) from a hidden frame. */
+  const exportView = useCallback((format: 'svg' | 'pdf') => {
+    const svg = exportSnapshot(); if (!svg || !view) return;
+    const title = document.createElementNS('http://www.w3.org/2000/svg', 'title'); title.textContent = view.title; svg.prepend(title);
+    const markup = new XMLSerializer().serializeToString(svg);
+    const name = view.title.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').toLowerCase() || 'diagram';
+    if (format === 'svg') {
+      const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' })); link.download = `${name}.svg`;
+      link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return;
+    }
+    const frame = document.createElement('iframe');
+    frame.setAttribute('aria-hidden', 'true'); frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
+    frame.srcdoc = `<!doctype html><title>${name}</title><style>@page{margin:10mm}html,body{margin:0}svg{display:block;width:100%;height:auto;max-height:100vh}</style>${markup}`;
+    frame.onload = () => { frame.contentWindow?.focus(); frame.contentWindow?.print(); setTimeout(() => frame.remove(), 60_000); };
+    document.body.append(frame);
+  }, [exportSnapshot, view]);
   const autoAlign = useCallback(() => {
     const state = useCanvasStore.getState();
     state.autoAlign();
@@ -892,7 +909,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   }).filter(Boolean) as { name: string; color: string; x: number; y: number; w: number; h: number }[], [s.spaces, graphIndex, geometryIndex]);
 
   return <div className={`app${readOnly ? ' read-only' : ''}`} onPointerDownCapture={cancelFocus}>
-    {view && <header className="project-bar"><a className="ui-brand" href="/"><span className="ui-mark" aria-hidden="true"><i /><i /><i /></span><span>Iko Connect</span></a><span className="editor-header-divider" aria-hidden="true" /><b>{view.title}</b><span className="diagram-count">{s.nodes.length} devices · {s.edges.length} cables</span></header>}
+    {view && <header className="project-bar"><a className="ui-brand" href="/"><span className="ui-mark" aria-hidden="true"><i /><i /><i /></span><span>Iko Connect</span></a><span className="editor-header-divider" aria-hidden="true" /><b>{view.title}</b><span className="diagram-count">{s.nodes.length} devices · {s.edges.length} cables</span><div className="view-export"><Button variant="ghost" size="sm" aria-label="Download SVG" title="Download the whole diagram as SVG" onClick={() => exportView('svg')}><FileDown /><span>SVG</span></Button><Button variant="ghost" size="sm" aria-label="Print or save as PDF" title="Print the whole diagram, or save it as PDF" onClick={() => exportView('pdf')}><Printer /><span>PDF</span></Button></div></header>}
     {project && <header className="project-bar"><a className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })} href="/app/" aria-label={`Back to projects from ${project.title}`} title="Back to projects"><ArrowLeft /></a><a className="ui-brand" href="/app/"><span className="ui-mark" aria-hidden="true"><i /><i /><i /></span><span>Iko Connect</span></a><span className="editor-header-divider" aria-hidden="true" /><b>{project.title}</b><span className={`save-status ${saveState}`} role="status" aria-label={saveState === 'saved' ? 'Project saved' : saveState === 'saving' ? 'Saving project' : saveState === 'conflict' ? 'Save conflict' : 'Project not saved'} title={saveState === 'conflict' ? 'Conflict — reload or save a copy' : undefined}>{saveState === 'saved' ? <Check /> : saveState === 'saving' ? <LoaderCircle /> : <CloudOff />}<span>{saveState === 'saved' ? 'Saved' : saveState === 'saving' ? 'Saving…' : saveState === 'conflict' ? 'Save conflict' : 'Not saved'}</span></span><span className="diagram-count">{s.nodes.length} devices · {s.edges.length} cables</span>{!readOnly && <div className="history-controls"><Button variant="ghost" size="icon-sm" aria-label="Undo" title="Undo (⌘/Ctrl Z)" onClick={s.undo}><Undo2 /></Button><Button variant="ghost" size="icon-sm" aria-label="Redo" title="Redo (⇧⌘/Ctrl Z)" onClick={s.redo}><Redo2 /></Button></div>}</header>}
     {project && (['offline', 'conflict', 'expired', 'error'].includes(saveState) || saveNotice.localUnavailable) && <aside className="save-recovery" aria-label="Save recovery">
       <span>{saveState === 'conflict' ? 'Another tab saved a newer version. Your changes are kept separately.' : saveState === 'expired' ? 'Your session expired. Sign in again to continue saving.' : saveState === 'error' ? 'The server could not accept this project. Download a copy of your changes.' : 'Changes are not saved to the server yet.'}{saveNotice.localUnavailable ? ' Browser draft storage is unavailable; download a copy before leaving.' : ''}</span>

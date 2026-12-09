@@ -191,7 +191,9 @@ foreignObject input { height: 22px; margin: 0; border: 0; border-radius: 0; padd
   .side-stack.sidebar-collapsed { width: 56px; }
   .app .toolbar input, .app .toolbar select, .app .toolbar textarea { font-size: 16px; }
 }
-@media (max-width: 900px) { .diagram-count { display: none; } .save-status { margin-left: auto; } }
+.view-export { display: flex; gap: 2px; margin-left: auto; }
+.diagram-count + .view-export { margin-left: 8px; }
+@media (max-width: 900px) { .diagram-count { display: none; } .save-status { margin-left: auto; } .view-export { margin-left: auto; } }
 @media (max-width: 560px) {
   .project-bar { gap: 8px; padding-inline: 8px; }
   .project-bar .ui-brand > span:last-child, .editor-header-divider, .save-status > span, .history-controls { display: none; }
@@ -202,6 +204,12 @@ foreignObject input { height: 22px; margin: 0; border: 0; border-radius: 0; padd
   .zoom-controls { left: 8px; bottom: 8px; max-width: calc(100vw - 16px); }
   .zoom-controls .routing-toggle { order: -1; flex: 1; border-left: 0; padding-left: 6px; white-space: nowrap; }
   .zoom-controls [data-slot="native-select-wrapper"] { order: -1; }
+  /* Read-only: no routing switch, so everything fits on one row. */
+  .read-only .zoom-controls { flex-wrap: nowrap; right: 8px; }
+  .read-only .zoom-controls [data-slot="native-select-wrapper"] { order: 0; flex: 1 1 auto; min-width: 0; }
+  .read-only .zoom-controls .cable-highlight-select { width: 100%; }
+  .read-only .zoom-controls button { min-width: 40px; padding-inline: 8px; }
+  .view-export span { display: none; }
   .connection-info { top: auto; bottom: 116px; left: 8px; width: calc(100vw - 16px); max-height: 240px; overflow-y: auto; }
   .cable-reconnect-status { left: 8px; bottom: 116px; }
 }
