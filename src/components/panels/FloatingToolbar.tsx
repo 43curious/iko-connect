@@ -72,9 +72,15 @@ function FloatingToolbar({ exportSnapshot, svgRef, onOpenCanvas, onAutoAlign, pr
     try {
       const text = await file.text(); let document = await openCanvasFile(text);
       if (document === 'password-required') { const password = prompt('Password for this view file'); document = password ? await openCanvasFile(text, password) : null; }
-      if (document && document !== 'password-required') {
+      if (document && typeof document === 'object' && 'error' in document) notify(`${document.error} Your diagram has not been changed.`);
+      else if (document && document !== 'password-required') {
         if (fileMode.current === 'import' && document.readOnly) notify('Read-only view files can only be opened');
-        else { onOpenCanvas(document, fileMode.current === 'import'); notify(fileMode.current === 'import' ? 'Canvas and spaces imported' : 'File opened'); }
+        else {
+          useCanvasStore.getState().clearNotice();
+          onOpenCanvas(document, fileMode.current === 'import');
+          const refused = useCanvasStore.getState().notice;
+          notify(refused ? `${refused} Nothing was imported.` : fileMode.current === 'import' ? 'Canvas and spaces imported' : 'File opened');
+        }
       } else notify('Could not open this iko-connect file');
     } catch { notify('Could not read this file. Your diagram has not been changed.'); }
   };

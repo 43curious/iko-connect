@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import database from './db';
-import { normalizeCanvasData } from '../store/canvasDocument';
+import { documentLimitError, normalizeCanvasData } from '../store/canvasDocument';
 import type { CanvasData } from '../store/canvasDocument';
 import { migrateDocument } from '../store/documentMigrations';
 
@@ -34,6 +34,7 @@ export const createProject = (userId: string, titleInput: unknown, input?: unkno
   if (count >= MAX_PROJECTS_PER_USER) return { error: `Project limit reached (${MAX_PROJECTS_PER_USER}).` };
   const title = titleFor(titleInput);
   if (!title) return { error: 'Give the project a name.' };
+  const limit = documentLimitError(input); if (limit) return { error: limit };
   const document = input == null ? emptyCanvas() : normalizeCanvasData(input);
   if (!document) return { error: 'Project document is invalid.' };
   const text = JSON.stringify(document), byteSize = Buffer.byteLength(text, 'utf8');
@@ -53,6 +54,8 @@ export const renameProject = (userId: string, id: string, titleInput: unknown) =
 export const deleteProject = (userId: string, id: string) => database.prepare('DELETE FROM projects WHERE id = ? AND user_id = ?').run(id, userId).changes > 0;
 
 export const saveProject = (userId: string, id: string, input: unknown, revision: unknown) => {
+  const limit = documentLimitError(input);
+  if (limit) return { status: 413, error: limit } as const;
   const document = normalizeCanvasData(input);
   if (!document || !Number.isSafeInteger(revision) || Number(revision) < 1) return { status: 400, error: 'Invalid project document or revision.' } as const;
   const text = JSON.stringify(document), byteSize = Buffer.byteLength(text, 'utf8');

@@ -4,7 +4,7 @@ import { CATEGORY_COLORS, NODE_TYPES, recognizedLayout, templateSignal } from '.
 import { hasEthernetPort } from '../types/graph';
 import type { Edge, Node, Port, SignalType, Viewport, Vlan, XY } from '../types/graph';
 import { cableCorridorGap, GRID, nodeHeight, nodeWidth, portDirection, portPosition, snapToGrid, snapXY } from '../components/canvas/geometry';
-import { canvasDataFromState, documentRouting, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import { canvasDataFromState, canvasLimitError, documentRouting, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
 import type { RoutingMode } from './canvasDocument';
 import { createGraphIndex } from '../graph/indexes';
 import { CABLE_CATEGORIES, cableCategory } from '../graph/cableCategories';
@@ -31,6 +31,9 @@ interface CanvasState {
   selectedNodeIds: string[];
   draggingNodeId: string | null;
   portLayer: number;
+  /** A refusal to show the user, such as reaching the project size limit. */
+  notice: string | null;
+  clearNotice: () => void;
   /** Monotonic invalidation key for routing-relevant document changes. */
   geometryRevision: number;
   /** Original document captured for an in-progress UI transaction. */
@@ -87,6 +90,11 @@ interface CanvasState {
 }
 
 const STORAGE_KEY = 'audiopatch-graph';
+/** Refuse an addition that would take the project over its size limit, keeping the document unchanged. */
+const overLimit = (s: CanvasState, devices: number, cables: number) => {
+  const notice = canvasLimitError(s.nodes.length + devices, s.edges.length + cables);
+  return notice ? { notice } : undefined;
+};
 const snap = (s: CanvasState): Snapshot => ({ nodes: s.nodes, edges: s.edges, spaces: s.spaces, vlans: s.vlans });
 const withHistory = (s: CanvasState) => s.transaction ? {} : ({ past: [...s.past.slice(-49), snap(s)], future: [] });
 const snapshotChanged = (a: Snapshot, b: Snapshot) => JSON.stringify(a) !== JSON.stringify(b);
@@ -390,8 +398,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   transaction: null,
   past: [],
   future: [],
-  addNode: (type, position) => set(s => ({ ...withHistory(s), nodes: [...s.nodes, firstFree(makeNode(type, position), s.nodes)], geometryRevision: s.geometryRevision + 1 })),
+  notice: null,
+  clearNotice: () => set({ notice: null }),
+  addNode: (type, position) => set(s => overLimit(s, 1, 0) ?? ({ ...withHistory(s), nodes: [...s.nodes, firstFree(makeNode(type, position), s.nodes)], geometryRevision: s.geometryRevision + 1 })),
   addCustomNode: (label, inputs, outputs, position, category = 'Custom', catalogId, bidirectional = [], emoji, requestedLayout) => set(s => {
+    const refused = overLimit(s, 1, 0); if (refused) return refused;
     const layout = recognizedLayout(requestedLayout, category, catalogId);
     const directional = (items: typeof inputs, side: 'input' | 'output') => items.filter(Boolean).flatMap(x => {
       const capability = layout === 'patchbay' && (typeof x === 'string' || !x.position) ? 'bidirectional' : side;
@@ -405,6 +416,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   }),
   pasteNodes: (copies, copiedEdges, offset) => set(s => {
     if (!copies.length) return s;
+    const refused = overLimit(s, copies.length, copiedEdges.length); if (refused) return refused;
     const nodeIds = new Map<string, string>(), portIds = new Map<string, string>(), shifts = new Map<string, XY>();
     let occupied = s.nodes;
     const nodes = copies.map(copy => {
@@ -425,6 +437,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   }),
   importCanvas: data => set(s => {
     if (!data.nodes.length) return s;
+    const refused = overLimit(s, data.nodes.length, data.edges.length); if (refused) return refused;
     const usedNames = new Set(s.spaces.map(space => space.name)), spaceNames = new Map<string, string>();
     const importedNames = [...new Set([...data.spaces.map(space => space.name), ...data.nodes.map(node => node.space).filter(Boolean) as string[]])];
     importedNames.forEach(name => spaceNames.set(name, uniqueSpaceName(name, usedNames)));
@@ -491,6 +504,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const first = firstNode?.ports.find(item => item.id === firstPortId), second = secondNode?.ports.find(item => item.id === secondPortId);
     if (!firstNode || !secondNode || !first || !second) return undefined;
     if (!portsAreCompatible(first, second)) return `${first.label} and ${second.label} cannot be connected.`;
+    const limit = canvasLimitError(s.nodes.length, s.edges.length + 1); if (limit) return limit;
     const forward = canConnect(first, second);
     const sourceNodeId = forward ? firstNodeId : secondNodeId, sourcePortId = forward ? firstPortId : secondPortId;
     const targetNodeId = forward ? secondNodeId : firstNodeId, targetPortId = forward ? secondPortId : firstPortId;

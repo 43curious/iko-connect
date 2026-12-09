@@ -99,6 +99,14 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const [replug, setReplug] = useState<Replug | null>(null);
   const [cableSelectionBox, setCableSelectionBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [replugNotice, setReplugNotice] = useState('');
+  // Refusals from the store (such as the project size limit) share the status line.
+  const storeNotice = useCanvasStore(state => state.notice);
+  useEffect(() => {
+    if (!storeNotice) return;
+    setReplugNotice(storeNotice);
+    const timer = setTimeout(() => useCanvasStore.getState().clearNotice(), 100);
+    return () => clearTimeout(timer);
+  }, [storeNotice]);
   const clipboard = useRef<Clipboard | null>(null);
   const pasteCount = useRef(0);
   const routeCache = useRef(new Map<string, RoutedEdge>());

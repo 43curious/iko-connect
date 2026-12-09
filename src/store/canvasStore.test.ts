@@ -537,3 +537,25 @@ describe('routing mode', () => {
     expect(useCanvasStore.getState().routing).toBe('automatic');
   });
 });
+
+describe('project size limits', () => {
+  const device = (i: number): Node => ({ id: `d${i}`, label: `D${i}`, category: 'Custom', headerColor: '#000', position: { x: i * 300, y: 0 }, ports: [{ id: 'out', label: 'OUT', side: 'output', signalType: 'sdi' }, { id: 'in', label: 'IN', side: 'input', signalType: 'sdi' }] });
+  it('refuses additions past 500 devices or 2000 cables without changing the document', () => {
+    const nodes = Array.from({ length: 500 }, (_, i) => device(i));
+    useCanvasStore.getState().loadShared({ nodes, edges: [], spaces: [], vlans: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    const before = useCanvasStore.getState().nodes;
+    useCanvasStore.getState().addNode(NODE_TYPES[0].id, { x: 0, y: 600 });
+    expect(useCanvasStore.getState().nodes).toBe(before);
+    expect(useCanvasStore.getState().notice).toMatch(/up to 500 devices; this would make 501/);
+    useCanvasStore.getState().clearNotice();
+    useCanvasStore.getState().pasteNodes([device(0)], [], { x: 0, y: 600 });
+    expect(useCanvasStore.getState().nodes).toBe(before);
+    expect(useCanvasStore.getState().notice).toMatch(/500 devices/);
+
+    const edges = Array.from({ length: 2000 }, (_, i) => ({ id: `e${i}`, sourceNodeId: `d${i % 500}`, sourcePortId: 'out', targetNodeId: `d${(i + 1) % 500}`, targetPortId: 'in' }));
+    useCanvasStore.getState().loadShared({ nodes: nodes.slice(0, 400), edges: edges.filter(edge => Number(edge.sourceNodeId.slice(1)) < 399), spaces: [], vlans: [], viewport: { x: 0, y: 0, zoom: 1 } });
+    useCanvasStore.setState({ edges });
+    expect(useCanvasStore.getState().addEdge('d0', 'out', 'd450', 'in')).toBeUndefined(); // d450 does not exist in this document
+    expect(useCanvasStore.getState().addEdge('d0', 'out', 'd5', 'in')).toMatch(/up to 2,000 cables; this would make 2,001/);
+  });
+});

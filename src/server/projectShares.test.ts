@@ -83,3 +83,12 @@ describe('read-only project sharing', () => {
     expect(normalizePublishedRoutes('routes')).toBeNull();
   });
 });
+
+describe('project size limits on the server', () => {
+  it('rejects documents over the limits with the reason', () => {
+    const user = owner(), project = projectFor(user);
+    const big = { ...emptyCanvas(), nodes: Array.from({ length: 501 }, () => ({})) };
+    expect(saveProject(user, project.id, big, 1)).toEqual({ status: 413, error: expect.stringMatching(/up to 500 devices; this would make 501/) });
+    expect(createProject(user, 'Too big', big)).toEqual({ error: expect.stringMatching(/up to 500 devices/) });
+  });
+});
