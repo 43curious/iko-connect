@@ -19,28 +19,32 @@ type Props = {
   hops?: readonly XY[];
   /** Drawn through components because no clear path exists: shown dashed with a warning. */
   blocked?: boolean;
+  /** Large diagram at low zoom: one path per cable, no hops or labels. */
+  overview?: boolean;
   onCableDown: (edge: Edge, event: React.PointerEvent<SVGElement>) => void;
 };
 
 const NO_HOPS: readonly XY[] = [];
 
-function CanvasEdge({ edge, sourcePort, source, target, selected, dimmed, manual, path, points, hops = NO_HOPS, blocked, onCableDown }: Props) {
+function CanvasEdge({ edge, sourcePort, source, target, selected, dimmed, manual, path, points, hops = NO_HOPS, blocked, overview = false, onCableDown }: Props) {
   const selectEdge = useCanvasStore(state => state.selectEdge);
-  const displayPath = useMemo(() => manual ? path : pointsToCableSvgPath(points, hops), [manual, path, points, hops]);
+  const displayPath = useMemo(() => manual ? path : pointsToCableSvgPath(points, overview ? NO_HOPS : hops), [manual, path, points, hops, overview]);
   const label = useMemo(() => {
-    if (!edge.label) return undefined;
+    if (!edge.label || overview) return undefined;
     const anchor = cableLabelAnchor(points.length > 1 ? points : [source, target]);
     return anchor && { ...anchor.point, horizontal: anchor.horizontal };
-  }, [edge.label, points, source, target]);
+  }, [edge.label, overview, points, source, target]);
   const selectionProps = {
     role: 'button', tabIndex: 0, 'aria-label': `Select cable ${edge.label || sourcePort.label}`, 'aria-pressed': selected, 'data-edge-id': edge.id,
-    onKeyDown: (event: KeyboardEvent<SVGGElement>) => {
+    onKeyDown: (event: KeyboardEvent<SVGElement>) => {
       if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); selectEdge(edge.id, event.shiftKey || event.ctrlKey || event.metaKey); }
     },
   };
   // Never hide a cable: without geometry, draw a straight dashed placeholder.
   const shownPath = displayPath || `M${source.x},${source.y} L${target.x},${target.y}`;
   const warning = blocked || !displayPath;
+  // Overview: a single interactive path, no wrapper group.
+  if (overview) return <path className={warning ? 'edge edge-blocked edge-stroke' : 'edge edge-stroke'} {...selectionProps} d={shownPath} fill="none" stroke={dimmed ? '#94a3b8' : SIGNAL_TYPES[sourcePort.signalType].color} strokeOpacity={dimmed ? 0.25 : 0.9} strokeWidth={2} strokeDasharray={warning ? '6 4' : undefined} pointerEvents="stroke" onPointerDown={event => onCableDown(edge, event)} />;
   // Two paths per cable: a wide transparent hit target and the visible
   // stroke. Crossings hop instead of relying on a halo to separate cables.
   return <g className={warning ? 'edge edge-blocked' : 'edge'} opacity={dimmed ? 0.25 : undefined} {...selectionProps}>

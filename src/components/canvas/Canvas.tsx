@@ -2,7 +2,7 @@ import { flushSync } from 'react-dom';
 import { intersects, viewportBounds, pointBounds, mergeBounds } from './visibility';
 import type { Rect } from './geometry';
 import { reportClientEvent } from '../../store/clientEvents';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useCanvasStore } from '../../store/canvasStore';
 import type { Edge, Node, Port, XY } from '../../types/graph';
@@ -45,6 +45,7 @@ const AUTOMATIC_ROUTING_KEY = 'iko-connect-automatic-routing';
 const FloatingToolbar = lazy(() => import('../panels/FloatingToolbar'));
 
 const NO_POINTS: XY[] = [];
+const contains = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
 const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
   && a.sourceNodeId === b.sourceNodeId && a.targetNodeId === b.targetNodeId
@@ -73,6 +74,23 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     const observer = new ResizeObserver(entries => { const {width,height}=entries[0].contentRect; setCanvasSize({width,height}); });
     observer.observe(svgRef.current); return () => observer.disconnect();
   }, []);
+  // Pan and zoom never re-render the scene: the transform is written straight
+  // to the DOM, and React only hears about the viewport when the zoom level
+  // changes or the view leaves the culling window (a screen of margin each side).
+  const sceneRef = useRef<SVGGElement>(null);
+  const zoom = useCanvasStore(state => state.viewport.zoom);
+  const [cullWindow, setCullWindow] = useState<Rect | null>(null);
+  useLayoutEffect(() => {
+    const apply = (viewport: { x: number; y: number; zoom: number }) => {
+      sceneRef.current?.setAttribute('transform', `translate(${viewport.x} ${viewport.y}) scale(${viewport.zoom})`);
+      if (!canvasSize.width) return;
+      const seen = viewportBounds(viewport, canvasSize.width, canvasSize.height, 0);
+      setCullWindow(current => current && contains(current, seen) ? current
+        : viewportBounds(viewport, canvasSize.width, canvasSize.height, Math.max(canvasSize.width, canvasSize.height) / 2));
+    };
+    apply(useCanvasStore.getState().viewport);
+    return useCanvasStore.subscribe((next, previous) => { if (next.viewport !== previous.viewport) apply(next.viewport); });
+  }, [canvasSize.width, canvasSize.height]);
   const gestureCancel = useRef<(() => void) | null>(null);
   const replugRef = useRef<Replug | null>(null);
   const [replug, setReplug] = useState<Replug | null>(null);
@@ -94,7 +112,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const draftPending = useRef<XY | null>(null);
   const draftRef = useRef<Draft>(null);
   const s = useCanvasStore(useShallow(state => ({
-    nodes: state.nodes, edges: state.edges, viewport: state.viewport, spaces: state.spaces, vlans: state.vlans,
+    nodes: state.nodes, edges: state.edges, spaces: state.spaces, vlans: state.vlans,
     selectedNodeId: state.selectedNodeId, selectedEdgeId: state.selectedEdgeId, selectedEdgeIds: state.selectedEdgeIds, selectedVlanId: state.selectedVlanId, selectedNodeIds: state.selectedNodeIds,
     draggingNodeId: state.draggingNodeId, geometryRevision: state.geometryRevision,
     setViewport: state.setViewport, selectNode: state.selectNode, selectEdge: state.selectEdge,
@@ -518,6 +536,13 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     const zoom = Math.min(3, Math.max(.2, Math.min((width - pad * 2) / (maxX - minX), (r.height - pad * 2) / (maxY - minY))));
     setViewport({ x: (width - (maxX - minX) * zoom) / 2 - minX * zoom, y: (r.height - (maxY - minY) * zoom) / 2 - minY * zoom, zoom });
   }, [cancelFocus]);
+  /** Zoom around the centre of the canvas, keeping what is in the middle in place. */
+  const zoomBy = useCallback((factor: number) => {
+    cancelFocus();
+    const { viewport, setViewport } = useCanvasStore.getState(), r = svgRef.current?.getBoundingClientRect();
+    const next = Math.min(3, Math.max(0.2, viewport.zoom * factor)), cx = (r?.width ?? 0) / 2, cy = (r?.height ?? 0) / 2;
+    setViewport({ x: cx - (cx - viewport.x) * next / viewport.zoom, y: cy - (cy - viewport.y) * next / viewport.zoom, zoom: next });
+  }, [cancelFocus]);
   useEffect(() => {
     if (fitAfterRouting.current && !routing) {
       fitAfterRouting.current = false;
@@ -695,10 +720,13 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const selectedCables = useMemo(() => new Set(s.selectedEdgeIds), [s.selectedEdgeIds]);
   const edgeBounds = useMemo(() => new Map(resolvedEdges.map(item => [item.edge.id, pointBounds(edgeRoutes.get(item.edge.id)?.points.length ? edgeRoutes.get(item.edge.id)!.points : [item.source,item.target])!])), [resolvedEdges,edgeRoutes]);
   cableBoundsRef.current = useMemo(() => mergeBounds(edgeBounds.values()), [edgeBounds]);
-  const visible = viewportBounds(s.viewport,canvasSize.width,canvasSize.height);
-  const culling = !project?.disableCulling && !exportAll && canvasSize.width > 0 && (s.nodes.length >= 100 || resolvedEdges.length >= 300);
-  const visibleNodes = culling ? s.nodes.filter(node => selectedNodes.has(node.id) || s.selectedNodeId === node.id || intersects(geometryIndex.byNodeId.get(node.id)!.rect,visible)) : s.nodes;
-  const visibleEdges = culling ? resolvedEdges.filter(item => selectedCables.has(item.edge.id) || intersects(edgeBounds.get(item.edge.id)!,visible)) : resolvedEdges;
+    const culling = !project?.disableCulling && !exportAll && canvasSize.width > 0 && (s.nodes.length >= 100 || resolvedEdges.length >= 300);
+  const visibleNodes = useMemo(() => culling && cullWindow ? s.nodes.filter(node => selectedNodes.has(node.id) || s.selectedNodeId === node.id || intersects(geometryIndex.byNodeId.get(node.id)!.rect, cullWindow)) : s.nodes,
+    [culling, cullWindow, s.nodes, selectedNodes, s.selectedNodeId, geometryIndex]);
+  const visibleEdges = useMemo(() => culling && cullWindow ? resolvedEdges.filter(item => selectedCables.has(item.edge.id) || intersects(edgeBounds.get(item.edge.id)!, cullWindow)) : resolvedEdges,
+    [culling, cullWindow, resolvedEdges, selectedCables, edgeBounds]);
+  // Below this zoom, port text is under 4px on screen: large diagrams draw an overview.
+  const overview = culling && zoom < 0.35;
   const exportSnapshot = useCallback(() => {
     flushSync(() => setExportAll(true));
     try {
@@ -864,15 +892,15 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     </aside>}
     <svg ref={svgRef} className={`canvas${editingRoute && routeEdit.adding ? ' placing-bend' : ''}`} onPointerDownCapture={addBend} onPointerDown={panStart} onPointerMove={event => { moveDraft(event); previewBend(event); }} onPointerLeave={() => setBendPreview(null)} onPointerUp={clearDraft} onDoubleClick={addBendOnCable}>
       <rect width="100%" height="100%" fill="#fafafa" />
-      <g data-canvas-scene transform={`translate(${s.viewport.x} ${s.viewport.y}) scale(${s.viewport.zoom})`}>
+      <g ref={sceneRef} data-canvas-scene>
         {spaceBoxes.map(b => <g className="space-box" key={b.name} onPointerDown={readOnly ? undefined : e => dragSpace(b.name, e)}><rect x={b.x} y={b.y} width={b.w} height={b.h} fill={b.color} stroke={b.color} /><text x={b.x + 10} y={b.y + 20}>{b.name}</text></g>)}
         <g className="cable-layer">{visibleEdges.map(item => {
           const route = !automaticRouting && routeEdit.draft && item.edge.id === s.selectedEdgeId ? guideRoute : edgeRoutes.get(item.edge.id);
-          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? NO_POINTS} hops={route && 'hops' in route ? route.hops as XY[] | undefined : undefined} blocked={!!(route && 'blocked' in route && route.blocked)} onCableDown={cableDown} />;
+          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? NO_POINTS} hops={route && 'hops' in route ? route.hops as XY[] | undefined : undefined} blocked={!!(route && 'blocked' in route && route.blocked)} overview={overview && !selectedCables.has(item.edge.id)} onCableDown={cableDown} />;
         })}</g>
-        <g className="device-layer">{visibleNodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} touchTargets={touchTargets} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
+        <g className="device-layer">{visibleNodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} touchTargets={touchTargets} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} overview={overview && !selectedNodes.has(n.id) && s.selectedNodeId !== n.id} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
         {cableSelectionBox && <rect className="cable-selection-box" {...{ x: cableSelectionBox.x, y: cableSelectionBox.y, width: cableSelectionBox.w, height: cableSelectionBox.h }} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-        {!readOnly && <g className="cable-reconnect-handles">{resolvedEdges.filter(item => selectedCables.has(item.edge.id)).flatMap(item => (['source', 'target'] as const).map(end => <circle key={`${item.edge.id}-${end}`} className="cable-end" data-node-id={end === 'source' ? item.sourceNode.id : item.targetNode.id} data-port-id={end === 'source' ? item.sourcePort.id : item.targetPort.id} cx={item[end].x} cy={item[end].y} r={12 / s.viewport.zoom} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Reconnect ${end} of ${item.edge.label || item.sourcePort.label}`} onPointerDown={event => startReplug(s.selectedEdgeIds, end, event)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); startReplug(s.selectedEdgeIds, end); } }} />))}</g>}
+        {!readOnly && <g className="cable-reconnect-handles">{resolvedEdges.filter(item => selectedCables.has(item.edge.id)).flatMap(item => (['source', 'target'] as const).map(end => <circle key={`${item.edge.id}-${end}`} className="cable-end" data-node-id={end === 'source' ? item.sourceNode.id : item.targetNode.id} data-port-id={end === 'source' ? item.sourcePort.id : item.targetPort.id} cx={item[end].x} cy={item[end].y} r={12 / zoom} vectorEffect="non-scaling-stroke" role="button" tabIndex={0} aria-label={`Reconnect ${end} of ${item.edge.label || item.sourcePort.label}`} onPointerDown={event => startReplug(s.selectedEdgeIds, end, event)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); startReplug(s.selectedEdgeIds, end); } }} />))}</g>}
         {replug && <g className="cable-reconnect-preview" pointerEvents="none">{routeInputs.filter(input => draggingCables.has(input.id)).map(input => {
           const planned = replugEdges.get(input.id);
           const node = planned && graphIndex.nodeById.get(replug.end === 'source' ? planned.sourceNodeId : planned.targetNodeId);
@@ -880,27 +908,27 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
           const point = node && portId ? portPosition(node, portId) : replug.to;
           const port = node?.ports.find(port => port.id === portId);
           const route = routeManualConnection({ ...input, [replug.end]: point, [`${replug.end}Side`]: node && port ? portDirection(node, port) : input[`${replug.end}Side`] });
-          return <g key={input.id}><path d={route.path} fill="none" stroke={replug.plan ? '#16a34a' : '#2563eb'} strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />{node && <circle cx={point.x} cy={point.y} r={10 / s.viewport.zoom} fill="none" stroke="#16a34a" strokeWidth={2} vectorEffect="non-scaling-stroke" />}</g>;
+          return <g key={input.id}><path d={route.path} fill="none" stroke={replug.plan ? '#16a34a' : '#2563eb'} strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />{node && <circle cx={point.x} cy={point.y} r={10 / zoom} fill="none" stroke="#16a34a" strokeWidth={2} vectorEffect="non-scaling-stroke" />}</g>;
         })}</g>}
         {editingRoute && !replug && <g className="route-edit-handles" aria-label="Cable route bends">
           {(placementGuide || automaticRouting && routeEdit.draft || !selectedRoute?.path) && <path className="route-edit-guide" d={(placementGuide ?? guideRoute)?.path} fill="none" stroke="#2563eb" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
-          {placementGuide && bendPreview && <circle className="route-bend-preview" cx={bendPreview.x} cy={bendPreview.y} r={9 / s.viewport.zoom} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
+          {placementGuide && bendPreview && <circle className="route-bend-preview" cx={bendPreview.x} cy={bendPreview.y} r={9 / zoom} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
           {bendPoints.slice(0, -1).map((point, i) => {
             const next = bendPoints[i + 1];
-            if (point.x !== next.x && point.y !== next.y || Math.abs(point.x - next.x) + Math.abs(point.y - next.y) < 32 / s.viewport.zoom) return null;
+            if (point.x !== next.x && point.y !== next.y || Math.abs(point.x - next.x) + Math.abs(point.y - next.y) < 32 / zoom) return null;
             const horizontal = point.y === next.y, x = (point.x + next.x) / 2, y = (point.y + next.y) / 2;
             const width = horizontal ? 28 : 16, height = horizontal ? 16 : 28;
             return <g key={i}>
-              <rect className={`route-run ${horizontal ? 'horizontal' : 'vertical'}`} role="button" tabIndex={0} aria-label={`Run ${i + 1}: drag or use arrow keys to move ${horizontal ? 'up or down' : 'left or right'}.`} x={x - width / 2 / s.viewport.zoom} y={y - height / 2 / s.viewport.zoom} width={width / s.viewport.zoom} height={height / s.viewport.zoom} rx={6 / s.viewport.zoom} vectorEffect="non-scaling-stroke" onFocus={() => setRouteEdit(current => ({ ...current, bend: null }))} onPointerDown={event => dragBend(i, event, true)} onKeyDown={event => bendKey(i, event, true)}><title>Drag to move this segment {horizontal ? 'up or down' : 'left or right'}</title></rect>
-              <g transform={`translate(${x} ${y}) scale(${1 / s.viewport.zoom})`} pointerEvents="none" aria-hidden="true"><path d={horizontal ? 'M0 -5 V5 M-3 -2 L0 -5 L3 -2 M-3 2 L0 5 L3 2' : 'M-5 0 H5 M-2 -3 L-5 0 L-2 3 M2 -3 L5 0 L2 3'} fill="none" stroke="#2563eb" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" /></g>
+              <rect className={`route-run ${horizontal ? 'horizontal' : 'vertical'}`} role="button" tabIndex={0} aria-label={`Run ${i + 1}: drag or use arrow keys to move ${horizontal ? 'up or down' : 'left or right'}.`} x={x - width / 2 / zoom} y={y - height / 2 / zoom} width={width / zoom} height={height / zoom} rx={6 / zoom} vectorEffect="non-scaling-stroke" onFocus={() => setRouteEdit(current => ({ ...current, bend: null }))} onPointerDown={event => dragBend(i, event, true)} onKeyDown={event => bendKey(i, event, true)}><title>Drag to move this segment {horizontal ? 'up or down' : 'left or right'}</title></rect>
+              <g transform={`translate(${x} ${y}) scale(${1 / zoom})`} pointerEvents="none" aria-hidden="true"><path d={horizontal ? 'M0 -5 V5 M-3 -2 L0 -5 L3 -2 M-3 2 L0 5 L3 2' : 'M-5 0 H5 M-2 -3 L-5 0 L-2 3 M2 -3 L5 0 L2 3'} fill="none" stroke="#2563eb" strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" /></g>
             </g>;
           })}
-          {bendPoints.map((point, i) => <circle key={i} className={`route-bend${routeEdit.bend === i ? ' active' : ''}`} role="button" tabIndex={0} aria-label={`Bend ${i + 1}: ${point.x}, ${point.y}. Drag or arrow keys move; double-click or Delete removes.`} cx={point.x} cy={point.y} r={9 / s.viewport.zoom} vectorEffect="non-scaling-stroke" onFocus={() => setRouteEdit(current => ({ ...current, bend: i }))} onPointerDown={event => dragBend(i, event)} onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); gestureCancel.current?.(); removeBend(i); }} onKeyDown={event => bendKey(i, event)}><title>Drag to move this bend · Double-click to remove</title></circle>)}
+          {bendPoints.map((point, i) => <circle key={i} className={`route-bend${routeEdit.bend === i ? ' active' : ''}`} role="button" tabIndex={0} aria-label={`Bend ${i + 1}: ${point.x}, ${point.y}. Drag or arrow keys move; double-click or Delete removes.`} cx={point.x} cy={point.y} r={9 / zoom} vectorEffect="non-scaling-stroke" onFocus={() => setRouteEdit(current => ({ ...current, bend: i }))} onPointerDown={event => dragBend(i, event)} onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); gestureCancel.current?.(); removeBend(i); }} onKeyDown={event => bendKey(i, event)}><title>Drag to move this bend · Double-click to remove</title></circle>)}
         </g>}
         {!readOnly && draft && <path d={automaticRouting ? straightPath(portPosition(draft.node, draft.port.id), draft.to, s.nodes, 0, portDirection(draft.node, draft.port)) : routeManualConnection({ id: 'draft', source: portPosition(draft.node, draft.port.id), target: draft.to, sourceNodeId: draft.node.id, targetNodeId: '', sourceSide: portDirection(draft.node, draft.port) }).path} fill="none" stroke="#0f172a" strokeWidth={2} strokeDasharray="6 4" />}
       </g>
     </svg>
-    <div className="zoom-controls" aria-label="Canvas controls"><Button variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.min(3, s.viewport.zoom * 1.2) })}><Plus /></Button><Button variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => s.setViewport({ ...s.viewport, zoom: Math.max(.2, s.viewport.zoom / 1.2) })}><Minus /></Button><Button variant="ghost" size="sm" onClick={fit} title="Fit entire diagram (Shift+Z)" aria-keyshortcuts="Shift+Z"><Maximize2 />Fit</Button><Button variant="ghost" size="sm" onClick={() => s.setViewport({ x: 0, y: 0, zoom: 1 })}>100%</Button>{!readOnly && <div className="routing-toggle" title="Off: draw manual bends without obstacle avoidance or automatic detours"><Switch id="automatic-routing" aria-label="Automatic routing" checked={automaticRouting} onCheckedChange={toggleAutomaticRouting} /><label htmlFor="automatic-routing">Automatic routing</label></div>}<NativeSelect size="sm" className="cable-highlight-select" aria-label="Highlight cable type" title={highlightOption ? `${highlightOption.label}: ${highlightOption.count} matching cables` : `All ${resolvedEdges.length} cables`} value={highlightOption?.id ?? ''} onChange={event => setCableHighlight(parseHighlight(event.currentTarget.value))}><NativeSelectOption value="">All cables · {resolvedEdges.length}</NativeSelectOption>{highlightGroups.map(group => <NativeSelectOptGroup key={group.label} label={group.label}>{group.options.map(option => <NativeSelectOption key={option.id} value={option.id}>{option.label} · {option.count}</NativeSelectOption>)}</NativeSelectOptGroup>)}</NativeSelect></div>
+    <div className="zoom-controls" aria-label="Canvas controls"><Button variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => zoomBy(1.2)}><Plus /></Button><Button variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}><Minus /></Button><Button variant="ghost" size="sm" onClick={fit} title="Fit entire diagram (Shift+Z)" aria-keyshortcuts="Shift+Z"><Maximize2 />Fit</Button><Button variant="ghost" size="sm" className="zoom-level" aria-label={`Zoom ${Math.round(zoom * 100)}%. Reset to 100%`} title="Reset to 100%" onClick={() => zoomBy(1 / zoom)}>{Math.round(zoom * 100)}%</Button>{!readOnly && <div className="routing-toggle" title="Off: draw manual bends without obstacle avoidance or automatic detours"><Switch id="automatic-routing" aria-label="Automatic routing" checked={automaticRouting} onCheckedChange={toggleAutomaticRouting} /><label htmlFor="automatic-routing">Automatic routing</label></div>}<NativeSelect size="sm" className="cable-highlight-select" aria-label="Highlight cable type" title={highlightOption ? `${highlightOption.label}: ${highlightOption.count} matching cables` : `All ${resolvedEdges.length} cables`} value={highlightOption?.id ?? ''} onChange={event => setCableHighlight(parseHighlight(event.currentTarget.value))}><NativeSelectOption value="">All cables · {resolvedEdges.length}</NativeSelectOption>{highlightGroups.map(group => <NativeSelectOptGroup key={group.label} label={group.label}>{group.options.map(option => <NativeSelectOption key={option.id} value={option.id}>{option.label} · {option.count}</NativeSelectOption>)}</NativeSelectOptGroup>)}</NativeSelect></div>
     {!readOnly && <Suspense fallback={null}><FloatingToolbar exportSnapshot={exportSnapshot} svgRef={svgRef} projectId={project?.id} csrfToken={project?.csrfToken} automaticRouting={automaticRouting} onOpenCanvas={openDocument} onAutoAlign={autoAlign} /></Suspense>}
     {(replug || replugNotice) && <div className="cable-reconnect-status" role="status">{replug ? replug.plan ? `Drop to reconnect ${replug.ids.length} cables to ${graphIndex.nodeById.get(replug.nodeId!)?.label}. Green rings show destination ports.` : replug.error ?? 'Choose a destination port. Escape cancels.' : replugNotice}</div>}
     {s.selectedEdgeIds.length > 1 && !readOnly && !replug && <aside className="connection-info" aria-label="Selected cables"><header><b>{s.selectedEdgeIds.length} cables selected</b><Button variant="ghost" size="icon-sm" aria-label="Clear cable selection" onClick={() => s.selectEdge(null)}><X /></Button></header><p className="cable-batch-hint">Drag a cable or its endpoint to reconnect the whole selection. Ports are assigned in order; manual bends stay fixed.</p><div className="route-editor-actions"><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'source')}>Reconnect sources</Button><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'target')}>Reconnect targets</Button></div></aside>}

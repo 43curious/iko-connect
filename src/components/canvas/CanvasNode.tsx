@@ -14,12 +14,14 @@ type Props = {
   touchTargets?: boolean;
   reconnecting?: boolean;
   connection?: { nodeId: string; port: Port };
+  /** Large diagram at low zoom: draw the device outline and name only. */
+  overview?: boolean;
   onPortDown: (node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => void;
   onPortUp: (node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => void;
   onPortClick: (node: Node, port: Port) => void;
 };
 
-function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, onPortDown, onPortUp, onPortClick }: Props) {
+function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, overview = false, onPortDown, onPortUp, onPortClick }: Props) {
   const updateNode = useCanvasStore(s => s.updateNode);
   const selectNode = useCanvasStore(s => s.selectNode);
   const setDraggingNode = useCanvasStore(s => s.setDraggingNode);
@@ -105,7 +107,14 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
     <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#e0e0e0'} strokeWidth={selected ? 2 : 1} />
   </>;
 
-  return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={readOnly ? undefined : e => { e.stopPropagation(); if (!reconnecting) selectNode(node.id, e.shiftKey); }}>
+  const select = readOnly ? undefined : (e: React.PointerEvent<SVGGElement>) => { e.stopPropagation(); if (!reconnecting) selectNode(node.id, e.shiftKey); };
+  if (overview) return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={select}>
+    <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#cbd5e1'} strokeWidth={selected ? 2 : 1} />
+    <rect className="node-header" width={w} height={compact ? h : HEADER_HEIGHT} fill={node.headerColor} onPointerDown={startDrag} />
+    <text className="node-header-label" x={10} y={22} fill="#fff" fontSize={13} fontWeight={700} pointerEvents="none">{node.label}</text>
+  </g>;
+
+  return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={select}>
     {highlightColor && <rect className="vlan-node-highlight" x={-7} y={-7} width={w + 14} height={h + 14} rx={9} fill={highlightColor} stroke={highlightColor} pointerEvents="none" />}
     {compact ? <>
       {body}

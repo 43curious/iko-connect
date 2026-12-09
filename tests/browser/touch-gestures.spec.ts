@@ -44,7 +44,7 @@ test('touch drag cancellation, pinch during a drag, undo and endpoint reconnecti
   await send('touchStart',[moved,{id:2,x:300,y:450}]);
   await send('touchMove',[{...moved,x:moved.x-10},{id:2,x:320,y:450}]); await send('touchEnd',[]);
   await expect(node).toHaveAttribute('transform',original!);
-  await page.getByRole('button',{name:'100%',exact:true}).tap();
+  await page.getByRole('button',{name:/Reset to 100%/}).tap();
   await send('touchStart',[start]); await send('touchMove',[moved]); await send('touchEnd',[]);
   await expect(node).not.toHaveAttribute('transform',original!);
   await page.getByRole('button',{name:'Undo',exact:true}).tap(); await expect(node).toHaveAttribute('transform',original!);
