@@ -44,6 +44,11 @@ Routes:
 
 ## Account recovery and deletion
 
+**Creating an account** sends a confirmation link by email. Until it is opened
+and confirmed, the account only reaches a page that can resend the link or sign
+out; links expire after 24 hours and unconfirmed accounts are removed after 7
+days. Production servers need mail configured before anyone can register.
+
 **Forgot your password?** on the sign-in page sends a single-use reset link that
 expires after 30 minutes. Resetting or changing a password signs out every device
 and invalidates all outstanding reset links. Reset requests give the same response

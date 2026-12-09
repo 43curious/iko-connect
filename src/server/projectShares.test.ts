@@ -6,7 +6,7 @@ import { disableProjectShare, enableProjectShare, getProjectShare, getSharedProj
 const users: string[] = [];
 const owner = () => {
   const id = crypto.randomUUID(); users.push(id);
-  database.prepare('INSERT INTO users VALUES (?, ?, ?, ?, 1, 1)').run(id, `${id}@example.test`, 'Owner', 'unused');
+  database.prepare('INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, email_verified_at) VALUES (?, ?, ?, ?, 1, 1, 1)').run(id, `${id}@example.test`, 'Owner', 'unused');
   return id;
 };
 const projectFor = (userId: string) => {

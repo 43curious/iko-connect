@@ -4,11 +4,14 @@ import '../styles/account.css';
 import { buttonVariants } from '../components/ui/button';
 import { authClientAddress } from '../server/requestSecurity';
 import { readForm } from '../server/http';
+import { purgeUnverifiedAccounts } from '../server/emailVerification';
+import { emailVerificationRequired, queueEmailVerification, registrationOpen } from '../server/recoveryMail';
 
 let error = '';
 const requestedNext = Astro.url.searchParams.get('next') ?? '/app/';
 const nextPath = requestedNext.startsWith('/app/') || requestedNext === '/app' ? requestedNext : '/app/';
 let email = '', displayName = '';
+const open = registrationOpen();
 
 if (Astro.request.method === 'POST') {
   const form = await readForm(Astro.request);
@@ -18,13 +21,23 @@ if (Astro.request.method === 'POST') {
   const safeNext = submittedNext.startsWith('/app/') || submittedNext === '/app' ? submittedNext : '/app/';
   if (!isSameOrigin(Astro.request)) error = 'The request could not be verified. Please try again.';
   else {
-    const retryAfter = allowAuthAttempt(authClientAddress(Astro.request, Astro.clientAddress));
+    const address = authClientAddress(Astro.request, Astro.clientAddress);
+    // Shared with sign-in, plus at most five new accounts an hour per address.
+    const retryAfter = allowAuthAttempt(address) || allowAuthAttempt(`register:${address}`, Date.now(), 5, 60 * 60 * 1000);
     if (retryAfter) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retryAfter) } });
   }
-  if (!error && password !== confirmation) error = 'Passwords do not match.';
+  if (!error && !open) error = 'Registration is unavailable: this server cannot send email.';
+  else if (!error && password !== confirmation) error = 'Passwords do not match.';
   else if (!error) {
-    const result = await createUser({ email, displayName, password });
-    if ('user' in result) { createSession(result.user.id, Astro.cookies); return Astro.redirect(safeNext, 303); }
+    purgeUnverifiedAccounts();
+    const verified = !emailVerificationRequired();
+    const result = await createUser({ email, displayName, password, verified });
+    if ('user' in result) {
+      createSession(result.user.id, Astro.cookies);
+      if (verified) return Astro.redirect(safeNext, 303);
+      queueEmailVerification(result.user.id);
+      return Astro.redirect('/verify-email/', 303);
+    }
     error = result.error;
   }
 }
@@ -45,6 +58,7 @@ if (Astro.request.method === 'POST') {
       <section class="auth-card register-card">
         <header><h1>Create an account</h1><p>A private workspace for your system diagrams.</p></header>
         {error && <div class="auth-error" role="alert">{error}</div>}
+        {!open && <p role="alert">New accounts are unavailable: this server is not set up to send email.</p>}
         <form method="post">
           <input type="hidden" name="next" value={nextPath} />
           <label>Name<input class="form-input" name="displayName" value={displayName} autocomplete="name" minlength="2" maxlength="80" required autofocus /></label>

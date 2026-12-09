@@ -4,7 +4,7 @@ import { getLibrary, saveLibraryDocument } from './library';
 import { validateLibrary } from '../store/libraryDocument';
 import { defaultCategoryCatalog } from '../components/library/libraryCatalog';
 const user = () => {
-  const id = crypto.randomUUID(); database.prepare('INSERT INTO users VALUES (?, ?, ?, ?, 1, 1)').run(id,`${id}@example.test`,'Test','hash'); return id;
+  const id = crypto.randomUUID(); database.prepare('INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, email_verified_at) VALUES (?, ?, ?, ?, 1, 1, 1)').run(id,`${id}@example.test`,'Test','hash'); return id;
 };
 const library = () => ({presets:[{id:'preset',label:'My patch',category:'Custom',inputGroups:[],outputGroups:[],bidirectionalGroups:[{type:'SDI',amount:2,signalType:'sdi',position:'left'}]}],hidden:['builtin'],categories:defaultCategoryCatalog()});
 describe('account library', () => {

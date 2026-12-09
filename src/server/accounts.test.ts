@@ -13,7 +13,7 @@ beforeAll(async () => { hash = await hashPassword(password); });
 afterEach(() => { vi.unstubAllEnvs(); for (const id of users.splice(0)) database.prepare('DELETE FROM users WHERE id = ?').run(id); });
 const user = () => {
   const id = crypto.randomUUID(), email = `${id}@example.test`; users.push(id);
-  database.prepare('INSERT INTO users VALUES (?, ?, ?, ?, 1, 1)').run(id, email, 'Account test', hash);
+  database.prepare('INSERT INTO users (id, email, display_name, password_hash, created_at, updated_at, email_verified_at) VALUES (?, ?, ?, ?, 1, 1, 1)').run(id, email, 'Account test', hash);
   for (const key of ['first', 'second']) database.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, 1)').run(`${id}-${key}`, id, key, Date.now() + 60_000);
   return { id, email };
 };

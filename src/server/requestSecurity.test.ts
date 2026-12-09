@@ -22,7 +22,7 @@ it('ignores forwarded addresses unless proxy trust is explicitly enabled, and va
 it('rejects multibyte invalid CSRF tokens without throwing or exposing server errors', () => {
   vi.stubEnv('IKO_PUBLIC_URL', '');
   const request = new Request('https://localhost', { headers: { Origin: 'https://localhost' } });
-  const session = { user: { id: 'user', email: 'test@example.test', displayName: 'Test' }, csrfToken: 'abcdef', expiresAt: Date.now() + 1000 };
+  const session = { user: { id: 'user', email: 'test@example.test', displayName: 'Test', emailVerified: true }, csrfToken: 'abcdef', expiresAt: Date.now() + 1000 };
   expect(verifyCsrf(request, session, 'éééééé')).toBe(false);
   expect(verifyCsrf(request, session, 'abcdef')).toBe(true);
 });

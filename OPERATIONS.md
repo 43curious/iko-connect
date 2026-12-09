@@ -38,6 +38,15 @@ volume the snapshots. Keep both on local disk, and copy snapshots off the host.
 
 ## Recovery email and proxy setup
 
+Email is required to open registration. New accounts must confirm their address
+from an emailed link (valid 24 hours) before they can use the app; unconfirmed
+accounts are removed after 7 days, and a password reset also confirms the address.
+A production build without working mail settings (`SMTP_HOST`, `SMTP_FROM` and an
+HTTPS `IKO_PUBLIC_URL`) refuses new registrations; existing accounts keep working.
+Development servers without mail confirm new accounts immediately. Registration is
+limited to five new accounts per client address per hour, on top of the shared
+sign-in limit. Accounts created before schema version 6 count as confirmed.
+
 Copy `.env.example` to `.env` for Docker Compose and replace the example values,
 or provide them through the Node server's runtime environment. For a direct Node
 deployment, `node --env-file=.env dist/server/entry.mjs` loads that file. Keep it
@@ -144,6 +153,9 @@ safe to rerun. Existing databases are adopted without dropping data. A newer
 unknown schema fails startup; restore a pre-upgrade backup for rollback. Project
 and export document version 0 migrates to 1 while retaining IDs and manual bends;
 future versions are rejected instead of being interpreted silently.
+
+Schema version 6 adds email confirmation: `users.email_verified_at` (set for every
+existing account) and hashed, single-use confirmation links.
 
 Schema version 5 stores the published version of each read-only link (a snapshot of
 the project and its cable routes). Links created before it show the live project

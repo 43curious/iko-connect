@@ -1,0 +1,25 @@
+---
+import AccountLayout from '../../components/AccountLayout.astro';
+import { destroySession, verifyCsrf } from '../../server/auth';
+import { queueEmailVerification } from '../../server/recoveryMail';
+import { readForm } from '../../server/http';
+import { buttonVariants } from '../../components/ui/button';
+
+const session = Astro.locals.unverifiedSession;
+if (!session) return Astro.redirect(Astro.locals.session ? '/app/' : '/login/', 303);
+let notice = '';
+if (Astro.request.method === 'POST') {
+  const form = await readForm(Astro.request);
+  if (!verifyCsrf(Astro.request, session, form.get('csrf'))) return new Response('Request verification failed.', { status: 403 });
+  if (form.get('action') === 'logout') { destroySession(Astro.cookies); return Astro.redirect('/login/', 303); }
+  // Rate limited per account; the answer is the same either way.
+  queueEmailVerification(session.user.id);
+  notice = 'If you have not asked too often, a new link is on its way. Links from earlier emails keep working until they expire.';
+}
+---
+<AccountLayout title="Confirm your email"><header><h1>Confirm your email</h1><p>We sent a link to <strong>{session.user.email}</strong>. Open it to start using Iko Connect.</p></header>
+  {notice && <p role="status">{notice}</p>}
+  <p>The link expires in 24 hours. Check your spam folder if it has not arrived after a few minutes.</p>
+  <form method="post"><input type="hidden" name="csrf" value={session.csrfToken} /><input type="hidden" name="action" value="resend" /><button data-slot="button" class={buttonVariants()} type="submit">Send a new link</button></form>
+  <form method="post"><input type="hidden" name="csrf" value={session.csrfToken} /><input type="hidden" name="action" value="logout" /><button data-slot="button" class={buttonVariants({ variant: 'ghost' })} type="submit">Sign out</button></form>
+</AccountLayout>

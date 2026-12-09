@@ -1,0 +1,26 @@
+---
+import AccountLayout from '../../components/AccountLayout.astro';
+import { allowAuthAttempt, isSameOrigin } from '../../server/auth';
+import { hasEmailVerification, verifyEmail } from '../../server/emailVerification';
+import { authClientAddress } from '../../server/requestSecurity';
+import { buttonVariants } from '../../components/ui/button';
+
+// Opening the link only shows a button: mail scanners that prefetch links
+// must not confirm an address on their own.
+const token = Astro.params.token ?? '';
+let valid = hasEmailVerification(token), confirmed = false;
+if (Astro.request.method === 'POST') {
+  if (!isSameOrigin(Astro.request)) return new Response('Request verification failed.', { status: 403 });
+  const retry = allowAuthAttempt(`verify-ip:${authClientAddress(Astro.request, Astro.clientAddress)}`);
+  if (retry) return new Response('Too many attempts. Try again later.', { status: 429, headers: { 'Retry-After': String(retry) } });
+  const result = verifyEmail(token);
+  if (result && Astro.locals.unverifiedSession?.user.id === result.userId) return Astro.redirect('/app/', 303);
+  confirmed = !!result; valid = false;
+  if (!result) Astro.response.status = 400;
+}
+---
+<AccountLayout title="Confirm your email"><header><h1>{confirmed ? 'Email confirmed' : 'Confirm your email'}</h1></header>
+  {confirmed ? <><p role="status">Your email address is confirmed.</p><a class={buttonVariants()} href="/login/">Sign in</a></>
+    : !valid ? <><p role="alert">This confirmation link is invalid or expired.</p><p>Sign in to send a new one.</p><a class={buttonVariants()} href="/login/">Sign in</a></>
+    : <form method="post"><p>Confirm that this is your email address.</p><button data-slot="button" class={buttonVariants()} type="submit">Confirm email address</button></form>}
+</AccountLayout>

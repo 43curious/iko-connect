@@ -13,13 +13,18 @@ export const onRequest = defineMiddleware(async (context, next) => {
   let code: string | undefined;
   let response: Response;
   try {
-    context.locals.session = readSession(context.cookies);
+    const session = readSession(context.cookies);
+    context.locals.session = session?.user.emailVerified ? session : null;
+    context.locals.unverifiedSession = session && !session.user.emailVerified ? session : null;
     const { pathname, search } = context.url;
+    const authPage = pathname === '/login' || pathname === '/login/' || pathname === '/register' || pathname === '/register/';
 
-    if (protectedPage(pathname) && !context.locals.session) {
+    if (context.locals.unverifiedSession && (protectedPage(pathname) || authPage)) {
+      response = context.redirect('/verify-email/', 303);
+    } else if (protectedPage(pathname) && !context.locals.session) {
       const nextPath = `${pathname}${search}`;
       response = context.redirect(`/login/?next=${encodeURIComponent(nextPath)}`, 303);
-    } else if ((pathname === '/login' || pathname === '/login/' || pathname === '/register' || pathname === '/register/') && context.locals.session) {
+    } else if (authPage && context.locals.session) {
       response = context.redirect('/app/', 303);
     } else { response = await next(); }
   } catch (error) {
@@ -31,10 +36,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   // Account pages and revocable view links must never enter shared/browser caches.
-  if (context.locals.session || protectedPage(context.url.pathname) || /^\/(?:view|reset-password|forgot-password|login|register)(?:\/|$)/.test(context.url.pathname)) {
+  if (context.locals.session || context.locals.unverifiedSession || protectedPage(context.url.pathname) || /^\/(?:view|reset-password|forgot-password|login|register|verify-email)(?:\/|$)/.test(context.url.pathname)) {
     response.headers.set('Cache-Control', 'no-store');
   }
-  if (/^\/(?:view|reset-password)(?:\/|$)/.test(context.url.pathname)) {
+  if (/^\/(?:view|reset-password|verify-email)(?:\/|$)/.test(context.url.pathname)) {
     response.headers.set('Referrer-Policy', 'no-referrer');
     response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
   }
