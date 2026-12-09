@@ -67,7 +67,7 @@ test('owners share and revoke a canvas; anonymous viewers can navigate without e
   } finally { await context.close(); }
 });
 
-test('sharing API enforces ownership and CSRF while view links expose saved updates only', async ({ request, playwright, csrf, createProject }) => {
+test('sharing API enforces ownership and CSRF while view links show the published version only', async ({ request, playwright, csrf, createProject }) => {
   const id = await createProject(), endpoint = `/api/projects/${id}/share`;
   const headers = { Origin: 'https://localhost:4361', 'X-CSRF-Token': csrf };
   const anonymous = await playwright.request.newContext({ baseURL: 'https://localhost:4361', ignoreHTTPSErrors: true, storageState: { cookies: [], origins: [] } });
@@ -90,8 +90,12 @@ test('sharing API enforces ownership and CSRF while view links expose saved upda
     expect((await other.delete(endpoint, { headers: otherHeaders })).status()).toBe(404);
     const updated = diagram(); updated.nodes[0].label = 'Latest saved device';
     expect((await request.put(`/api/projects/${id}`, { headers, data: { document: updated, revision: 1 } })).status()).toBe(200);
+    // Readers see the published version until the owner publishes again.
+    expect(await (await anonymous.get(path)).text()).not.toContain('Latest saved device');
+    expect((await request.post(endpoint, { headers, data: { automaticRouting: false } })).status()).toBe(200);
     const html = await (await anonymous.get(path)).text();
     expect(html).toContain('Latest saved device');
+    expect((await request.post(endpoint, { headers, data: { automaticRouting: false, routes: [{ id: 'x', points: [{ x: 0, y: 0 }] }] } })).status()).toBe(400);
     expect(html).not.toContain(csrf); expect(html).not.toContain('csrfToken');
     expect((await request.delete(endpoint, { headers })).status()).toBe(200);
     expect((await anonymous.get(path)).status()).toBe(404);

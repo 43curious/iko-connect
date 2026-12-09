@@ -694,6 +694,13 @@ const reportCrossings = (routes: RoutedEdge[]) => {
   for (const route of routes) route.crossings.sort((a: CableCrossing, b: CableCrossing) => a.segmentIndex - b.segmentIndex || a.point.x - b.point.x || a.point.y - b.point.y || a.withEdgeId.localeCompare(b.withEdgeId));
 };
 
+/** Crossings between already-routed cables (for example published routes), keyed by cable id. */
+export const findCrossings = (routes: { id: string; points: XY[] }[]): Map<string, CableCrossing[]> => {
+  const routed: RoutedEdge[] = routes.map(route => ({ id: route.id, status: 'routed', points: route.points, path: '', crossings: [] }));
+  reportCrossings(routed);
+  return new Map(routed.map(route => [route.id, route.crossings]));
+};
+
 export const routeCables = (edges: EdgeRouteInput[], routingScene: RoutingScene, options: RouterOptions): RoutedEdge[] => {
   if (!edges.length) return [];
   const scene = linesFor(routingScene, 8);

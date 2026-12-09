@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
 import { verifyCsrf } from '../../../../server/auth';
-import { disableProjectShare, enableProjectShare, getProjectShare } from '../../../../server/projectShares';
+import { disableProjectShare, enableProjectShare, getProjectShare, normalizePublishedRoutes } from '../../../../server/projectShares';
 import { json, readJson, requestFailure } from '../../../../server/http';
 
 export const GET: APIRoute = ({ locals, params }) => {
@@ -14,9 +14,12 @@ export const POST: APIRoute = async ({ locals, params, request }) => {
   if (!session) return json({ error: 'Authentication required.' }, 401);
   if (!verifyCsrf(request, session, request.headers.get('x-csrf-token'))) return json({ error: 'Request verification failed.' }, 403);
   try {
-    const body = await readJson(request);
+    // Routes for up to 2000 cables can exceed the document limit.
+    const body = await readJson(request, 6 * 1024 * 1024);
     if (typeof body.automaticRouting !== 'boolean') return json({ error: 'Routing mode is required.' }, 400);
-    const share = enableProjectShare(session.user.id, params.id ?? '', body.automaticRouting);
+    const routes = normalizePublishedRoutes(body.routes);
+    if (!routes) return json({ error: 'Cable routes are invalid.' }, 400);
+    const share = enableProjectShare(session.user.id, params.id ?? '', body.automaticRouting, routes);
     return share ? json(share) : json({ error: 'Project not found.' }, 404);
   } catch (error) { return requestFailure(error); }
 };

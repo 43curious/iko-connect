@@ -12,6 +12,8 @@ import { CABLE_LANE_SPACING, GRID, HALF_GRID, PORT_MARGIN, ROUTING_PITCH, nodeHe
 import type { EdgeRouteInput, RoutedEdge } from './geometry';
 import { RoutingWorkerClient } from './routingWorkerClient';
 import type { CanvasDocument } from './share';
+import type { PublishedRoute } from '../../server/projectShares';
+import { findCrossings } from './router';
 import type { CanvasData } from '../../store/canvasDocument';
 import { canvasDataFromState } from '../../store/canvasDocument';
 import { readLocalViewport, writeLocalViewport } from '../../store/localViewport';
@@ -62,7 +64,7 @@ const cableHops = (route: RoutedEdge, moving: ReadonlySet<string>) => {
 };
 
 type CloudProject = { id: string; title: string; document: CanvasData; revision: number; csrfToken: string; disableCulling?: boolean };
-type ProjectView = { title: string; document: CanvasData; automaticRouting: boolean };
+type ProjectView = { title: string; document: CanvasData; automaticRouting: boolean; routes?: PublishedRoute[]; publishedAt?: number | null };
 
 export default function Canvas({ project, view }: { project?: CloudProject; view?: ProjectView }) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -637,6 +639,8 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       return;
     }
     if (s.draggingNodeId) { client.cancel(); return; }
+    // A published version needs no routing unless a route no longer fits.
+    if (publishedRoutes.size && routeInputs.every(input => publishedRoutes.has(input.id))) { client.cancel(); return; }
     if (!routeInputs.length) {
       client.cancel();
       routeCache.current.clear(); routeInputCache.current.clear(); setRouteVersion(version => version + 1);
@@ -651,6 +655,21 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   }, [s.geometryRevision, s.draggingNodeId, automaticRouting]);
 
   type DrawnRoute = { path: string; points: XY[]; blocked?: boolean; hops?: XY[] };
+  // A published version carries the routes its owner saw. Each is used only
+  // if it still starts and ends on its cable's ports; anything else is routed.
+  const publishedRoutes = useMemo(() => {
+    if (!view?.routes?.length) return new Map<string, DrawnRoute>();
+    const inputs = new Map(routeInputs.map(input => [input.id, input]));
+    const usable = view.routes.filter(route => {
+      const input = inputs.get(route.id);
+      return input && samePoint(route.points[0], input.source) && samePoint(route.points.at(-1)!, input.target);
+    });
+    const crossings = findCrossings(usable);
+    return new Map(usable.map((route): [string, DrawnRoute] => {
+      const hops = cableHops({ id: route.id, status: 'routed', points: route.points, path: '', crossings: crossings.get(route.id) ?? [] }, new Set());
+      return [route.id, { path: pointsToSvgPath(route.points), points: route.points, ...(route.blocked ? { blocked: true } : {}), ...(hops ? { hops } : {}) }];
+    }));
+  }, [view, routeInputs]);
   const edgeRoutes = useMemo((): Map<string, DrawnRoute> => {
     if (!automaticRouting) return manualRouteCache.current.route(routeInputs);
     const draggedNode = s.draggingNodeId ? graphIndex.nodeById.get(s.draggingNodeId) : undefined;
@@ -664,13 +683,15 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     // are routed here, against every device, so they never cut through
     // equipment and then jump. Drag positions snap to the grid, so this runs
     // once per grid step; very large sets wait for the worker instead.
-    const pending = routeInputs.filter(input => moving.has(input.id) || !cachedRoute(input)?.path);
+    const pending = routeInputs.filter(input => !publishedRoutes.has(input.id) && (moving.has(input.id) || !cachedRoute(input)?.path));
     let local = new Map<string, RoutedEdge>();
     if (pending.length && pending.length <= LOCAL_ROUTE_LIMIT) {
       try { local = new Map(routeEdges(pending, s.nodes, LOCAL_ROUTE_OPTIONS).map(route => [route.id, route])); }
       catch { /* Fall back to the simple routes below; the worker result follows. */ }
     }
     return new Map<string, DrawnRoute>(routeInputs.map((input): [string, DrawnRoute] => {
+      const published = publishedRoutes.get(input.id);
+      if (published) return [input.id, published];
       const cached = cachedRoute(input);
       // A cached route always has geometry; anything else falls back to a
       // flagged manual route below so a cable is never hidden.
@@ -683,7 +704,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       });
       return [input.id, { path: pointsToSvgPath(points), points, blocked: cached ? true : undefined }];
     }));
-  }, [routeInputs, routeVersion, s.draggingNodeId, s.nodes, graphIndex, automaticRouting]);
+  }, [routeInputs, routeVersion, s.draggingNodeId, s.nodes, graphIndex, automaticRouting, publishedRoutes]);
   const portDown = useCallback((node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => {
     e.stopPropagation();
     if (replugRef.current) return;
@@ -759,6 +780,19 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       copies.forEach((text,index)=> {const style=getComputedStyle(originals[index]);for(const property of ['font-family','font-size','font-weight','fill']) text.style.setProperty(property,style.getPropertyValue(property));});
       return clone;
     } finally { flushSync(() => setExportAll(false)); }
+  }, []);
+  // Publishing copies the saved document and the routes on screen, so wait
+  // for pending saves and routing to settle first.
+  const edgeRoutesRef = useRef(edgeRoutes); edgeRoutesRef.current = edgeRoutes;
+  const routingRef = useRef(routing); routingRef.current = routing;
+  const prepareShare = useCallback(async (): Promise<PublishedRoute[] | string> => {
+    const saver = projectSaver.current, settle = () => new Promise(resolve => setTimeout(resolve, 100));
+    if (saver?.dirty) await saver.flush();
+    for (let i = 0; i < 100 && (saver?.dirty || routingRef.current); i++) await settle();
+    if (saver?.dirty) return 'Your latest changes are not saved yet. Publish again once the project shows Saved.';
+    if (useCanvasStore.getState().routing !== 'automatic') return [];
+    return [...edgeRoutesRef.current].filter(([, route]) => route.points.length > 1)
+      .map(([id, route]) => ({ id, points: route.points, ...(route.blocked ? { blocked: true as const } : {}) }));
   }, []);
   /** Read-only export: the whole diagram as SVG, or printed (save as PDF) from a hidden frame. */
   const exportView = useCallback((format: 'svg' | 'pdf') => {
@@ -959,7 +993,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       </g>
     </svg>
     <div className="zoom-controls" aria-label="Canvas controls"><Button variant="ghost" size="icon-sm" aria-label="Zoom in" onClick={() => zoomBy(1.2)}><Plus /></Button><Button variant="ghost" size="icon-sm" aria-label="Zoom out" onClick={() => zoomBy(1 / 1.2)}><Minus /></Button><Button variant="ghost" size="sm" onClick={fit} title="Fit entire diagram (Shift+Z)" aria-keyshortcuts="Shift+Z"><Maximize2 />Fit</Button><Button variant="ghost" size="sm" className="zoom-level" aria-label={`Zoom ${Math.round(zoom * 100)}%. Reset to 100%`} title="Reset to 100%" onClick={() => zoomBy(1 / zoom)}>{Math.round(zoom * 100)}%</Button>{!readOnly && <div className="routing-toggle" title="Off: draw manual bends without obstacle avoidance or automatic detours"><Switch id="automatic-routing" aria-label="Automatic routing" checked={automaticRouting} onCheckedChange={toggleAutomaticRouting} /><label htmlFor="automatic-routing">Automatic routing</label></div>}<NativeSelect size="sm" className="cable-highlight-select" aria-label="Highlight cable type" title={highlightOption ? `${highlightOption.label}: ${highlightOption.count} matching cables` : `All ${resolvedEdges.length} cables`} value={highlightOption?.id ?? ''} onChange={event => setCableHighlight(parseHighlight(event.currentTarget.value))}><NativeSelectOption value="">All cables · {resolvedEdges.length}</NativeSelectOption>{highlightGroups.map(group => <NativeSelectOptGroup key={group.label} label={group.label}>{group.options.map(option => <NativeSelectOption key={option.id} value={option.id}>{option.label} · {option.count}</NativeSelectOption>)}</NativeSelectOptGroup>)}</NativeSelect></div>
-    {!readOnly && <Suspense fallback={null}><FloatingToolbar exportSnapshot={exportSnapshot} svgRef={svgRef} projectId={project?.id} csrfToken={project?.csrfToken} automaticRouting={automaticRouting} onOpenCanvas={openDocument} onAutoAlign={autoAlign} /></Suspense>}
+    {!readOnly && <Suspense fallback={null}><FloatingToolbar exportSnapshot={exportSnapshot} svgRef={svgRef} projectId={project?.id} csrfToken={project?.csrfToken} automaticRouting={automaticRouting} prepareShare={prepareShare} onOpenCanvas={openDocument} onAutoAlign={autoAlign} /></Suspense>}
     {(replug || replugNotice) && <div className="cable-reconnect-status" role="status">{replug ? replug.plan ? `Drop to reconnect ${replug.ids.length} cables to ${graphIndex.nodeById.get(replug.nodeId!)?.label}. Green rings show destination ports.` : replug.error ?? 'Choose a destination port. Escape cancels.' : replugNotice}</div>}
     {s.selectedEdgeIds.length > 1 && !readOnly && !replug && <aside className="connection-info" aria-label="Selected cables"><header><b>{s.selectedEdgeIds.length} cables selected</b><Button variant="ghost" size="icon-sm" aria-label="Clear cable selection" onClick={() => s.selectEdge(null)}><X /></Button></header><p className="cable-batch-hint">Drag a cable or its endpoint to reconnect the whole selection. Ports are assigned in order; manual bends stay fixed.</p><div className="route-editor-actions"><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'source')}>Reconnect sources</Button><Button variant="outline" size="sm" onClick={() => startReplug(s.selectedEdgeIds, 'target')}>Reconnect targets</Button></div></aside>}
     {selectedResolvedEdge && !replug && <aside className="connection-info" aria-label="Selected cable connection"><header><div><b>Connection</b><span>{SIGNAL_TYPES[selectedResolvedEdge.sourcePort.signalType].label}</span></div><Button variant="ghost" size="icon-sm" aria-label="Close connection details" title="Close" onClick={() => s.selectEdge(null)}><X /></Button></header><div className="connection-route"><section><small>From</small><strong>{selectedResolvedEdge.sourceNode.label}</strong><span>{selectedResolvedEdge.sourcePort.label}</span></section><span className="connection-arrow" aria-hidden="true">→</span><section><small>To</small><strong>{selectedResolvedEdge.targetNode.label}</strong><span>{selectedResolvedEdge.targetPort.label}</span></section></div>
