@@ -158,14 +158,32 @@ const alignGroup = (group: Node[], groupEdges: Edge[], placed: Map<string, Node>
     const from = rank[edge.sourceNodeId], to = rank[edge.targetNodeId];
     for (let boundary = Math.min(from, to); boundary < Math.max(from, to); boundary++) channels.set(boundary, (channels.get(boundary) ?? 0) + 1);
   }
-  const columnX = new Map<number, number>();
-  let x = x0;
+  // Bands stack vertically, so each band packs its own columns: a wide device
+  // in one band must not push every other band's next column to the right.
+  // A cable between bands still flows left to right.
+  const bandOf = (id: string) => bands.size ? categories.get(id)! : '';
+  const columnKey = (id: string) => `${bandOf(id)}:${rank[id]}`;
+  const columnWidth = new Map<string, number>();
+  for (const node of group) columnWidth.set(columnKey(node.id), Math.max(columnWidth.get(columnKey(node.id)) ?? 0, geometry.get(node.id)!.width));
+  const crossBand = new Map<string, Edge[]>();
+  for (const edge of groupEdges) {
+    const from = edge.sourceNodeId, to = edge.targetNodeId;
+    if (bandOf(from) !== bandOf(to) && rank[from] < rank[to]) (crossBand.get(columnKey(to)) ?? crossBand.set(columnKey(to), []).get(columnKey(to))!).push(edge);
+  }
+  const columnX = new Map<string, number>(), bandRight = new Map<string, number>();
   cols.forEach((column, i) => {
-    columnX.set(column.r, x);
-    const next = cols[i + 1];
-    if (!next) return;
-    const lanes = Math.max(0, ...Array.from({ length: next.r - column.r }, (_, offset) => channels.get(column.r + offset) ?? 0));
-    x += Math.max(...column.ns.map(node => geometry.get(node.id)!.width)) + cableCorridorGap(lanes);
+    const previous = cols[i - 1];
+    const gap = cableCorridorGap(previous ? Math.max(0, ...Array.from({ length: column.r - previous.r }, (_, offset) => channels.get(previous.r + offset) ?? 0)) : 0);
+    for (const key of new Set(column.ns.map(node => columnKey(node.id)))) {
+      const band = key.slice(0, key.lastIndexOf(':'));
+      let x = bandRight.has(band) ? bandRight.get(band)! + gap : x0;
+      for (const edge of crossBand.get(key) ?? []) {
+        const from = columnKey(edge.sourceNodeId);
+        x = Math.max(x, columnX.get(from)! + columnWidth.get(from)! + gap);
+      }
+      columnX.set(key, x);
+      bandRight.set(band, x + columnWidth.get(key)!);
+    }
   });
   const order = new Map(group.map(n => [n.id, n.position.y]));
   const neighbors = new Map(group.map(node => [node.id, (incident.get(node.id) ?? []).map(edge => edge.sourceNodeId === node.id ? edge.targetNodeId : edge.sourceNodeId)]));
@@ -190,7 +208,7 @@ const alignGroup = (group: Node[], groupEdges: Edge[], placed: Map<string, Node>
     col.ns.forEach((n, i) => order.set(n.id, i));
   }
 
-  group.forEach(node => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(rank[node.id])!, y: node.position.y }) }));
+  group.forEach(node => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(columnKey(node.id))!, y: node.position.y }) }));
   const connections = new Map(group.map(node => [node.id, (incident.get(node.id) ?? []).flatMap(edge => {
     const source = edge.sourceNodeId === node.id, otherId = source ? edge.targetNodeId : edge.sourceNodeId;
     if (!placed.has(otherId)) return [];
@@ -228,7 +246,7 @@ const alignGroup = (group: Node[], groupEdges: Edge[], placed: Map<string, Node>
       const localTop = preceding.length ? Math.ceil((Math.max(...preceding.map(node => placed.get(node.id)!.position.y + geometry.get(node.id)!.height)) + GRID * 3) / GRID) * GRID : bandOrigin;
       shift = Math.max(localTop, Math.min(snapToGrid(shift), Math.floor((band.bottom - ys.at(-1)! - geometry.get(ns.at(-1)!.id)!.height) / GRID) * GRID));
     }
-    ns.forEach((node, i) => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(col.r)!, y: ys[i] + shift }) }));
+    ns.forEach((node, i) => placed.set(node.id, { ...node, position: snapXY({ x: columnX.get(columnKey(node.id))!, y: ys[i] + shift }) }));
   };
   // Repeated cable-driven sweeps align connected ports while preserving clear component gaps.
   for (let pass = 0; pass < 6; pass++) for (const col of pass % 2 ? reversed : cols) {
@@ -252,13 +270,50 @@ const packSpaces = (placed: Map<string, Node>, groups: string[][], geometry: Ali
   });
 };
 
+/**
+ * Columns for one space: signal flows left to right. Feedback loops (a recorder
+ * returning to the switcher that feeds it) break at the fewest cables
+ * (Eades–Lin–Smyth), so the main path keeps its order whatever order the
+ * devices were added in. Ties keep the current left-to-right order.
+ */
+const layerRanks = (ids: string[], edges: Edge[], nodes: Map<string, Node>, rank: Record<string, number>) => {
+  const index = new Map(ids.map((id, i) => [id, i])), weights = new Map<string, number>();
+  for (const edge of edges) {
+    const from = index.get(edge.sourceNodeId), to = index.get(edge.targetNodeId);
+    if (from == null || to == null || from === to) continue;
+    const key = `${from}>${to}`;
+    weights.set(key, (weights.get(key) ?? 0) + 1);
+  }
+  const outs = ids.map(() => new Map<number, number>()), ins = ids.map(() => new Map<number, number>());
+  for (const [key, weight] of weights) {
+    const [from, to] = key.split('>').map(Number);
+    outs[from].set(to, weight); ins[to].set(from, weight);
+  }
+  const x = ids.map(id => nodes.get(id)!.position.x), live = new Set(ids.map((_, i) => i));
+  const degree = (i: number, side: Map<number, number>[]) => { let sum = 0; for (const [j, w] of side[i]) if (live.has(j)) sum += w; return sum; };
+  const byPosition = (a: number, b: number) => x[a] - x[b] || a - b;
+  const head: number[] = [], tail: number[] = [];
+  while (live.size) {
+    const remaining = [...live].sort(byPosition);
+    const sinks = remaining.filter(i => !degree(i, outs)), sources = remaining.filter(i => !degree(i, ins));
+    if (sinks.length) { for (const i of sinks.reverse()) { tail.unshift(i); live.delete(i); } continue; }
+    if (sources.length) { for (const i of sources) { head.push(i); live.delete(i); } continue; }
+    let best = remaining[0], score = -Infinity;
+    for (const i of remaining) { const value = degree(i, outs) - degree(i, ins); if (value > score) { best = i; score = value; } }
+    head.push(best); live.delete(best);
+  }
+  const order = [...head, ...tail], position = new Map(order.map((i, p) => [i, p])), layer = ids.map(() => 0);
+  for (const i of order) for (const [j] of outs[i]) if (position.get(j)! > position.get(i)!) layer[j] = Math.max(layer[j], layer[i] + 1);
+  ids.forEach((id, i) => { rank[id] = layer[i]; });
+};
+
 /** Places components from cable topology while keeping each space contiguous. */
 export const alignNodesForCables = (nodes: Node[], edges: Edge[], spaces: Space[] = []): Node[] => {
   if (!nodes.length) return [];
   const { nodeById: original, portByNodeId } = createGraphIndex(nodes);
   const geometry: AlignmentIndex['geometry'] = new Map(nodes.map(node => [node.id, { width: nodeWidth(node), height: nodeHeight(node), portY: new Map() }]));
   const groups = new Map<string, string[]>(), groupEdges = new Map<string, Edge[]>(), incident = new Map<string, Edge[]>();
-  const incoming = new Map<string, Edge[]>(), categoryCounts = new Map<string, Map<CableCategory, number>>();
+  const categoryCounts = new Map<string, Map<CableCategory, number>>();
   for (const node of nodes) {
     const name = node.space || 'No space';
     (groups.get(name) ?? groups.set(name, []).get(name)!).push(node.id);
@@ -289,21 +344,12 @@ export const alignNodesForCables = (nodes: Node[], edges: Edge[], spaces: Space[
     if (source && target && (source.space || 'No space') === (target.space || 'No space')) {
       const name = source.space || 'No space';
       (groupEdges.get(name) ?? groupEdges.set(name, []).get(name)!).push(edge);
-      (incoming.get(edge.targetNodeId) ?? incoming.set(edge.targetNodeId, []).get(edge.targetNodeId)!).push(edge);
     }
   }
   let boundaryLanes = 0;
   const spaceGaps = boundaryChanges.map(change => cableCorridorGap(boundaryLanes += change));
-  const rank: Record<string, number> = Object.create(null), stack = new Set<string>();
-  const rankOf = (id: string): number => {
-    if (rank[id] != null) return rank[id];
-    if (stack.has(id)) return 0;
-    stack.add(id);
-    rank[id] = Math.max(0, ...(incoming.get(id) ?? []).map(edge => rankOf(edge.sourceNodeId) + 1));
-    stack.delete(id);
-    return rank[id];
-  };
-  memberships.forEach(ids => ids.forEach(rankOf));
+  const rank: Record<string, number> = Object.create(null);
+  memberships.forEach((ids, i) => layerRanks(ids, groupEdges.get(names[i]) ?? [], original, rank));
   // ponytail: one dominant band per component; use joint port-aware layout if
   // mixed-device connections still dominate crossings. Never reorder its ports.
   const categories = new Map(nodes.map(node => {
@@ -489,7 +535,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const next = { ...candidate, vlanIds: assignments.length ? assignments : undefined };
     const nodes = s.nodes.map(node => node.id === id ? next : node);
     if (JSON.stringify(current) === JSON.stringify(next)) return s;
-    const geometryUpdate = !samePosition(current.position, next.position) || current.layout !== next.layout || current.ports !== next.ports;
+    const geometryUpdate = !samePosition(current.position, next.position) || current.layout !== next.layout || current.ports !== next.ports || current.ethernetFace !== next.ethernetFace;
     if (!updates.ports) return { ...withHistory(s), nodes, geometryRevision: s.geometryRevision + Number(geometryUpdate) };
     const portIds = new Set(next.ports.map(item => item.id));
     const retained = s.edges.filter(edge => (edge.sourceNodeId !== id || portIds.has(edge.sourcePortId)) && (edge.targetNodeId !== id || portIds.has(edge.targetPortId)));

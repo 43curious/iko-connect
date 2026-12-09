@@ -175,6 +175,10 @@ describe('routing invalidation', () => {
       expect(useCanvasStore.getState().geometryRevision).toBe(11);
       store.updateNode(device.id, { ports: [{ ...device.ports[0], label: 'Long connector label' }] });
       expect(useCanvasStore.getState().geometryRevision).toBe(12);
+      store.updateNode(device.id, { ethernetFace: 'top' });
+      expect(useCanvasStore.getState().geometryRevision).toBe(13);
+      store.updateNode(device.id, { ethernetFace: 'top' });
+      expect(useCanvasStore.getState().geometryRevision).toBe(13);
     } finally {
       useCanvasStore.setState(previous, true);
     }

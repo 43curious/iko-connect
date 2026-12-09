@@ -34,6 +34,7 @@ export const normalizeCanvasData = (input: unknown, fallbackViewport: Viewport =
       || node.notes != null && typeof node.notes !== 'string' || node.space != null && typeof node.space !== 'string'
       || node.emoji != null && typeof node.emoji !== 'string' || node.catalogId != null && typeof node.catalogId !== 'string'
       || node.layout != null && node.layout !== 'ethernet-switch' && node.layout !== 'patchbay'
+      || node.ethernetFace != null && node.ethernetFace !== 'top' && node.ethernetFace !== 'bottom'
       || !Array.isArray(node.ports) || node.ports.length > 256) return null;
     nodeIds.add(node.id);
     const portIds = new Set<string>();

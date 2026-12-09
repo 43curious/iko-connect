@@ -46,6 +46,12 @@ describe('canvas document normalization', () => {
     expect(data.nodes[0].ports[0].signalType).toBe('ethernet');
   });
 
+  it('keeps which edge a switch\'s Ethernet ports face and rejects unknown faces', () => {
+    const up = { ...source, layout: 'ethernet-switch' as const, ethernetFace: 'top' as const };
+    expect(normalizeCanvasData({ nodes: [up], edges: [], spaces: [], viewport: { x: 0, y: 0, zoom: 1 } })!.nodes[0].ethernetFace).toBe('top');
+    expect(normalizeCanvasData({ nodes: [{ ...up, ethernetFace: 'left' }], edges: [] })).toBeNull();
+  });
+
   it('round-trips supported layouts and identifies legacy patches without changing connected capabilities', () => {
     const edges = [
       { id: 'one', sourceNodeId: source.id, sourcePortId: 'out', targetNodeId: target.id, targetPortId: 'in' },

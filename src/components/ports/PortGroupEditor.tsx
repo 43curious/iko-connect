@@ -83,7 +83,7 @@ export default function PortGroupEditor({ groups, layout, compact = false, onMov
     return { side, boundary };
   };
   return <div className="port-group-editor" ref={root} onDragEnd={clear}>
-    <p className={compact ? 'sr-only' : 'port-group-help'}>{layout === 'ethernet-switch' ? 'Ethernet connectors stay on the bottom. Drag other groups between columns to move physical faces.' : layout ? 'Drag between columns to move physical faces. Ethernet connectors always appear on the bottom.' : 'Drag between columns to change input/output direction. Ethernet connectors always appear on the bottom.'}</p>
+    <p className={compact ? 'sr-only' : 'port-group-help'}>{layout === 'ethernet-switch' ? 'Ethernet connectors share one rail; choose its edge with Ethernet ports above. Drag other groups between columns to move physical faces.' : layout ? 'Drag between columns to move physical faces. Ethernet connectors always appear on the bottom.' : 'Drag between columns to change input/output direction. Ethernet connectors always appear on the bottom.'}</p>
     <div className="port-group-columns">{PORT_SIDES.map(side => <section className={`group-editor${target?.side === side ? ' port-group-target' : ''}`} data-port-side={side} key={side}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as globalThis.Node | null)) setTarget(null); }}
       onDragOver={event => { if (!validDrag(event)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setTarget(destination(event, side)); }}
