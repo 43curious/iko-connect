@@ -816,7 +816,8 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     }
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true'); frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
-    frame.srcdoc = `<!doctype html><title>${name}</title><style>@page{margin:10mm}html,body{margin:0}svg{display:block;width:100%;height:auto;max-height:100vh}</style>${markup}`;
+    const escapedName = name.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
+    frame.srcdoc = `<!doctype html><title>${escapedName}</title><style>@page{margin:10mm}html,body{margin:0}svg{display:block;width:100%;height:auto;max-height:100vh}</style>${markup}`;
     frame.onload = () => { frame.contentWindow?.focus(); frame.contentWindow?.print(); setTimeout(() => frame.remove(), 60_000); };
     document.body.append(frame);
   }, [exportSnapshot, view]);

@@ -6,6 +6,13 @@ export const diagram = (count = 1, cables = 0): CanvasData => ({
   spaces: [], vlans: [], viewport: { x: 0, y: 0, zoom: 1 },
 });
 export const test = base.extend<{ csrf: string; createProject: (document?:CanvasData) => Promise<string> }>({
+  // Every page in every test must run under the Content-Security-Policy.
+  page: async ({ page }, use) => {
+    const violations: string[] = [];
+    page.on('console', message => { if (/Content Security Policy/i.test(message.text())) violations.push(`${page.url()}: ${message.text().slice(0, 160)}`); });
+    await use(page);
+    expect(violations, 'Content-Security-Policy violations').toEqual([]);
+  },
   csrf: async ({ request }, use) => {
     const response = await request.get('/app/');
     const token = (await response.text()).match(/name="iko-csrf" content="([^"]+)"/)?.[1];

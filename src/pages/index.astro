@@ -1,5 +1,5 @@
 ---
-export const prerender = true;
+// Rendered per request so the middleware adds the security headers (CSP, HSTS).
 import DiagramPreview from '../components/DiagramPreview.astro';
 import { buttonVariants } from '../components/ui/button';
 import { ArrowRight, Box, Cable, FileDown } from 'lucide-react';

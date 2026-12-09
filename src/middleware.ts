@@ -3,6 +3,7 @@ import { readSession } from './server/auth';
 import { randomUUID } from 'node:crypto';
 import { recordRequest, errorCode } from './server/monitoring';
 import { json, RequestError } from './server/http';
+import { publicOrigin } from './server/requestSecurity';
 
 const protectedPage = (pathname: string) => pathname === '/app' || pathname.startsWith('/app/');
 
@@ -38,6 +39,12 @@ export const onRequest = defineMiddleware(async (context, next) => {
     response.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
   }
   response.headers.set('X-Frame-Options', 'DENY');
+  // Astro sends the page policy (astro.config.mjs) as this header; add the
+  // directive it cannot express rather than replacing it.
+  const policy = response.headers.get('Content-Security-Policy');
+  response.headers.set('Content-Security-Policy', policy ? `${policy}; frame-ancestors 'none'` : "frame-ancestors 'none'");
+  // Only meaningful over HTTPS: the configured public origin is HTTPS-only.
+  if (context.url.protocol === 'https:' || publicOrigin()) response.headers.set('Strict-Transport-Security', 'max-age=31536000');
   response.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   return response;
 });
