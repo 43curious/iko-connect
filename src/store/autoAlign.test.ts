@@ -56,7 +56,7 @@ const expected = {
   hub: '678c15da0be58022397b8d534aba023be5a93caa796e5c7fe70d561053c1f168',
   layered: '8f1f0f697ed7dbbf5b26d8a6766ea3b4e19df6282e3859ce3c2930e0978ec968',
   spaces: '15689e1afc87a81f48a38a458ade512625006cb4c04ee3861240ceecc683d5a1',
-  feedback: '11bb681f2756763fb082ac4b5d978d997085fda0731ea1cf8bd7b18776f61992',
+  feedback: 'b93908c66f799ceedecf2113ef42ade903c8b4088e86fa0db9feed7e1ec0b8af',
 };
 const fingerprint = (nodes: Node[]) => createHash('sha256').update(JSON.stringify(nodes.map(node => [node.id, node.position]))).digest('hex');
 
@@ -78,6 +78,40 @@ describe('auto-align regression scenes', () => {
           || a.position.y >= b.position.y + nodeHeight(b) + GRID * 2 || b.position.y >= a.position.y + nodeHeight(a) + GRID * 2).toBe(true);
       }
     }
+  });
+
+  it('keeps the main signal path left to right through a feedback loop, in any input order', () => {
+    // Switcher feeds the recorder twice; the recorder's return feeds the switcher once.
+    const switcher = device('switcher', 0, 2), recorder = { ...device('recorder', 1, 2), position: { x: 0, y: 0 } };
+    const edges = [cable(switcher, recorder, 0), cable(switcher, recorder, 1), cable(recorder, switcher, 0)];
+    for (const nodes of [[switcher, recorder], [recorder, switcher]]) {
+      const aligned = new Map(alignNodesForCables(nodes, edges).map(node => [node.id, node]));
+      expect(aligned.get('recorder')!.position.x).toBeGreaterThanOrEqual(aligned.get('switcher')!.position.x + nodeWidth(switcher));
+    }
+  });
+
+  const wideSwitch = () => {
+    const wide = { ...device('wide-switch', 0, 24), layout: 'ethernet-switch' as const };
+    wide.ports = wide.ports.map((port, i) => ({ ...port, side: 'bidirectional', signalType: 'ethernet', position: 'bottom', id: i < 24 ? `input-${i}` : `output-${i - 24}` }));
+    return wide;
+  };
+  const right = (node: Node) => node.position.x + nodeWidth(node);
+
+  it('packs each signal band\'s columns on their own, so a wide switch does not push audio columns right', () => {
+    const wide = wideSwitch(), console_ = device('console', 2), speaker = device('speaker', 3);
+    const network = { ...device('network', 1), ports: device('network', 1).ports.map(port => ({ ...port, signalType: 'ethernet' as const })) };
+    const aligned = new Map(alignNodesForCables([wide, network, console_, speaker], [cable(wide, network), cable(console_, speaker)]).map(node => [node.id, node]));
+    expect(nodeWidth(wide)).toBeGreaterThan(nodeWidth(console_) * 2);
+    expect(aligned.get('speaker')!.position.x).toBeGreaterThanOrEqual(right(aligned.get('console')!));
+    expect(aligned.get('speaker')!.position.x).toBeLessThan(right(aligned.get('wide-switch')!));
+  });
+
+  it('keeps a cable between signal bands flowing left to right', () => {
+    const wide = wideSwitch(), console_ = device('console', 2, 3), mixed = device('mixed', 3, 3);
+    // Two audio cables put the mixed device in the audio band; the third comes from the switch.
+    const edges = [cable(console_, mixed, 0), cable(console_, mixed, 1), cable(wide, mixed, 2)];
+    const aligned = new Map(alignNodesForCables([wide, console_, mixed], edges).map(node => [node.id, node]));
+    expect(aligned.get('mixed')!.position.x).toBeGreaterThanOrEqual(right(aligned.get('wide-switch')!));
   });
 
   it('does not let grid snapping reduce the gap below two snaps after an Ethernet switch', () => {
