@@ -8,7 +8,7 @@ import { useCanvasStore } from '../../store/canvasStore';
 import type { Edge, Node, Port, XY } from '../../types/graph';
 import CanvasEdge from './CanvasEdge';
 import CanvasNode from './CanvasNode';
-import { CABLE_LANE_SPACING, GRID, HALF_GRID, PORT_MARGIN, ROUTING_PITCH, nodeHeight, nodeWidth, pointsToSvgPath, portDirection, portPosition, orthogonalPathHitsRect, routeOrthogonalConnection, snapXY, straightPath, toWorld } from './geometry';
+import { CABLE_LANE_SPACING, GRID, HALF_GRID, PORT_MARGIN, ROUTING_PITCH, nodeHeight, nodeWidth, pointsToSvgPath, portDirection, portPosition, orthogonalPathHitsRect, cableObstacleRect, routeEdges, routeOrthogonalConnection, snapXY, straightPath, toWorld } from './geometry';
 import type { EdgeRouteInput, RoutedEdge } from './geometry';
 import { RoutingWorkerClient } from './routingWorkerClient';
 import type { CanvasDocument } from './share';
@@ -41,10 +41,11 @@ type Clipboard = { nodes: Node[]; edges: Edge[] };
 type Replug = { ids: string[]; end: CableEnd; to: XY; revision: number; nodeId?: string; portId?: string; plan?: Edge[]; error?: string };
 type RouteEdit = { adding: boolean; bend: number | null; draft: XY[] | null };
 const idleRouteEdit: RouteEdit = { adding: false, bend: null, draft: null };
-const AUTOMATIC_ROUTING_KEY = 'iko-connect-automatic-routing';
 const FloatingToolbar = lazy(() => import('../panels/FloatingToolbar'));
 
 const NO_POINTS: XY[] = [];
+const LOCAL_ROUTE_LIMIT = 32;
+const LOCAL_ROUTE_OPTIONS = { portMargin: PORT_MARGIN, laneSpacing: CABLE_LANE_SPACING, obstacleClearance: HALF_GRID };
 const contains = (outer: Rect, inner: Rect) => inner.x >= outer.x && inner.y >= outer.y && inner.x + inner.w <= outer.x + outer.w && inner.y + inner.h <= outer.y + outer.h;
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
 const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
@@ -126,13 +127,9 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const [readOnly, setReadOnly] = useState(!!view);
   const [routeVersion, setRouteVersion] = useState(0);
   const [routing, setRouting] = useState(false);
-  const [automaticRouting, setAutomaticRouting] = useState(view?.automaticRouting ?? false);
+  // The routing mode belongs to the document, so every device shows it the same way.
+  const automaticRouting = useCanvasStore(state => state.routing === 'automatic');
   const [cableHighlight, setCableHighlight] = useState<CableHighlight>(null);
-  useEffect(() => {
-    if (view) return;
-    try { setAutomaticRouting(localStorage.getItem(AUTOMATIC_ROUTING_KEY) === 'true'); }
-    catch { /* Storage may be disabled; the toggle still works for this session. */ }
-  }, [view]);
   const [routeEdit, setRouteEdit] = useState<RouteEdit>(idleRouteEdit);
   const [bendPreview, setBendPreview] = useState<XY | null>(null);
   useEffect(() => { setBendPreview(null); }, [routeEdit.adding, s.selectedEdgeId]);
@@ -208,7 +205,8 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   useEffect(() => {
     const store = useCanvasStore.getState();
     if (view) {
-      store.loadShared(view.document);
+      // Older documents carry no routing mode: use the one chosen for the link.
+      store.loadShared({ ...view.document, routing: view.document.routing ?? (view.automaticRouting ? 'automatic' : 'manual') });
       // Shared links open fitted to the screen (phones included), not at the
       // owner's last pan/zoom.
       const frame = requestAnimationFrame(() => requestAnimationFrame(() => fit()));
@@ -258,7 +256,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       viewportTimer = window.setTimeout(() => writeLocalViewport(project.id, useCanvasStore.getState().viewport), 250);
     };
     const unsubscribe = useCanvasStore.subscribe(next => {
-      const changed = next.nodes !== previous.nodes || next.edges !== previous.edges || next.spaces !== previous.spaces || next.vlans !== previous.vlans;
+      const changed = next.nodes !== previous.nodes || next.edges !== previous.edges || next.spaces !== previous.spaces || next.vlans !== previous.vlans || next.routing !== previous.routing;
       const committed = (!!previous.transaction && !next.transaction) || (!!previous.draggingNodeId && !next.draggingNodeId);
       if (!readOnlyRef.current) {
         if (next.transaction || next.draggingNodeId) { activeDirty ||= changed; if (changed) saver?.editing(); }
@@ -656,19 +654,36 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
   const edgeRoutes = useMemo((): Map<string, DrawnRoute> => {
     if (!automaticRouting) return manualRouteCache.current.route(routeInputs);
     const draggedNode = s.draggingNodeId ? graphIndex.nodeById.get(s.draggingNodeId) : undefined;
-    const moving = new Set(draggedNode ? routeInputs.filter(input => input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id).map(input => input.id) : []);
+    const cachedRoute = (input: EdgeRouteInput) => sameRouteInput(routeInputCache.current.get(input.id), input) ? routeCache.current.get(input.id) : undefined;
+    // While dragging, reroute the device's own cables and any cable the
+    // device now sits on.
+    const draggedRect = draggedNode && cableObstacleRect(draggedNode);
+    const moving = new Set(draggedNode ? routeInputs.filter(input => input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id
+      || orthogonalPathHitsRect(routeCache.current.get(input.id)?.points ?? [], draggedRect!)).map(input => input.id) : []);
+    // Cables the worker has not routed yet (a dragged device's, or new ones)
+    // are routed here, against every device, so they never cut through
+    // equipment and then jump. Drag positions snap to the grid, so this runs
+    // once per grid step; very large sets wait for the worker instead.
+    const pending = routeInputs.filter(input => moving.has(input.id) || !cachedRoute(input)?.path);
+    let local = new Map<string, RoutedEdge>();
+    if (pending.length && pending.length <= LOCAL_ROUTE_LIMIT) {
+      try { local = new Map(routeEdges(pending, s.nodes, LOCAL_ROUTE_OPTIONS).map(route => [route.id, route])); }
+      catch { /* Fall back to the simple routes below; the worker result follows. */ }
+    }
     return new Map<string, DrawnRoute>(routeInputs.map((input): [string, DrawnRoute] => {
-      const cached = sameRouteInput(routeInputCache.current.get(input.id), input) ? routeCache.current.get(input.id) : undefined;
+      const cached = cachedRoute(input);
       // A cached route always has geometry; anything else falls back to a
       // flagged manual route below so a cable is never hidden.
       if (cached?.path && !moving.has(input.id)) return [input.id, { ...cached, hops: cableHops(cached, moving) }];
+      const routed = local.get(input.id);
+      if (routed?.path) return [input.id, routed.blocked ? { path: routed.path, points: routed.points, blocked: true } : { path: routed.path, points: routed.points }];
       const points = routeOrthogonalConnection(input.source, input.target, {
         sourceSide: input.sourceSide, targetSide: input.targetSide,
         portMargin: PORT_MARGIN, waypoints: input.waypoints,
       });
       return [input.id, { path: pointsToSvgPath(points), points, blocked: cached ? true : undefined }];
     }));
-  }, [routeInputs, routeVersion, s.draggingNodeId, graphIndex, automaticRouting]);
+  }, [routeInputs, routeVersion, s.draggingNodeId, s.nodes, graphIndex, automaticRouting]);
   const portDown = useCallback((node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => {
     e.stopPropagation();
     if (replugRef.current) return;
@@ -765,9 +780,7 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     routingClient.current?.cancel();
     routeCache.current.clear(); routeInputCache.current.clear();
     setRouteEdit(idleRouteEdit);
-    setAutomaticRouting(enabled);
-    try { localStorage.setItem(AUTOMATIC_ROUTING_KEY, String(enabled)); }
-    catch { /* Storage may be disabled; do not prevent manual editing. */ }
+    useCanvasStore.getState().setRouting(enabled ? 'automatic' : 'manual');
   };
   const saveBends = (points: XY[]) => {
     if (!selectedResolvedEdge || readOnlyRef.current) return;

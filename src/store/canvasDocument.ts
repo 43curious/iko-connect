@@ -4,7 +4,9 @@ import { hasEthernetPort } from '../types/graph';
 import type { Edge, Node, Viewport, Vlan } from '../types/graph';
 
 export type Space = { name: string; color: string };
-export type CanvasData = { nodes: Node[]; edges: Edge[]; viewport: Viewport; spaces: Space[]; vlans: Vlan[] };
+export type RoutingMode = 'automatic' | 'manual';
+/** `routing` is part of the document so every viewer draws cables the same way; absent in older documents. */
+export type CanvasData = { nodes: Node[]; edges: Edge[]; viewport: Viewport; spaces: Space[]; vlans: Vlan[]; routing?: RoutingMode };
 
 const finitePoint = (value: unknown): value is { x: number; y: number } => {
   const point = value as { x?: number; y?: number } | null;
@@ -72,12 +74,23 @@ export const normalizeCanvasData = (input: unknown, fallbackViewport: Viewport =
   });
   const viewport = data.viewport && Number.isFinite(data.viewport.x) && Number.isFinite(data.viewport.y) && Number.isFinite(data.viewport.zoom) && data.viewport.zoom >= 0.2 && data.viewport.zoom <= 3
     ? data.viewport : fallbackViewport;
-  return { nodes, edges, viewport, spaces, vlans };
+  const routing = data.routing === 'automatic' || data.routing === 'manual' ? data.routing : undefined;
+  return { nodes, edges, viewport, spaces, vlans, ...(routing ? { routing } : {}) };
 };
 
-export const canvasDataFromState = (state: Pick<CanvasData, 'nodes' | 'edges' | 'viewport' | 'spaces' | 'vlans'>): CanvasData => ({
+export const canvasDataFromState = (state: Pick<CanvasData, 'nodes' | 'edges' | 'viewport' | 'spaces' | 'vlans'> & { routing?: RoutingMode }): CanvasData => ({
   nodes: state.nodes, edges: state.edges, viewport: state.viewport, spaces: state.spaces, vlans: state.vlans,
+  ...(state.routing ? { routing: state.routing } : {}),
 });
+
+/** Before routing lived in the document it was a per-browser toggle; honour that once for older documents. */
+const LEGACY_ROUTING_KEY = 'iko-connect-automatic-routing';
+export const documentRouting = (data: Pick<CanvasData, 'routing'>): RoutingMode => {
+  if (data.routing) return data.routing;
+  try { if (typeof localStorage !== 'undefined' && localStorage.getItem(LEGACY_ROUTING_KEY) === 'false') return 'manual'; }
+  catch { /* Storage may be unavailable. */ }
+  return 'automatic';
+};
 
 export const uniqueSpaceName = (name: string, used: Set<string>) => {
   if (!used.has(name)) { used.add(name); return name; }

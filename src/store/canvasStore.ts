@@ -4,7 +4,8 @@ import { CATEGORY_COLORS, NODE_TYPES, recognizedLayout, templateSignal } from '.
 import { hasEthernetPort } from '../types/graph';
 import type { Edge, Node, Port, SignalType, Viewport, Vlan, XY } from '../types/graph';
 import { cableCorridorGap, GRID, nodeHeight, nodeWidth, portDirection, portPosition, snapToGrid, snapXY } from '../components/canvas/geometry';
-import { canvasDataFromState, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import { canvasDataFromState, documentRouting, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import type { RoutingMode } from './canvasDocument';
 import { createGraphIndex } from '../graph/indexes';
 import { CABLE_CATEGORIES, cableCategory } from '../graph/cableCategories';
 import type { CableCategory } from '../graph/cableCategories';
@@ -21,6 +22,8 @@ interface CanvasState {
   viewport: Viewport;
   spaces: Space[];
   vlans: Vlan[];
+  /** Cable routing mode, saved with the document. */
+  routing: RoutingMode;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   selectedEdgeIds: string[];
@@ -37,7 +40,7 @@ interface CanvasState {
   addNode: (type: string, position: XY) => void;
   addCustomNode: (label: string, inputs: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], outputs: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], position: XY, category?: string, catalogId?: string, bidirectional?: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], emoji?: string, layout?: Node['layout']) => void;
   pasteNodes: (nodes: Node[], edges: Edge[], offset: XY) => void;
-  importCanvas: (data: Snapshot & { viewport: Viewport }) => void;
+  importCanvas: (data: Snapshot & { viewport: Viewport; routing?: RoutingMode }) => void;
   updateCatalogCategory: (catalogId: string, category: string, label?: string) => void;
   reassignCategory: (from: string, to: string) => void;
   updateNode: (id: string, updates: Partial<Node>) => void;
@@ -52,6 +55,7 @@ interface CanvasState {
   resetEdgeRoute: (id: string) => void;
   deleteEdge: (id: string) => void;
   setViewport: (viewport: Viewport) => void;
+  setRouting: (routing: RoutingMode) => void;
   selectNode: (id: string | null, additive?: boolean) => void;
   selectEdge: (id: string | null, additive?: boolean) => void;
   selectEdges: (ids: string[]) => void;
@@ -78,7 +82,7 @@ interface CanvasState {
   undo: () => void;
   redo: () => void;
   loadFromStorage: () => void;
-  loadShared: (data: Snapshot & { viewport: Viewport }) => void;
+  loadShared: (data: Snapshot & { viewport: Viewport; routing?: RoutingMode }) => void;
   saveToStorage: () => void;
 }
 
@@ -373,6 +377,7 @@ const exampleGraph = (): Snapshot => {
 export const useCanvasStore = create<CanvasState>((set, get) => ({
   ...exampleGraph(),
   viewport: { x: 0, y: 0, zoom: 1 },
+  routing: 'automatic',
   spaces: [{ name: 'TV set', color: '#c7d2fe' }, { name: 'Control room', color: '#bbf7d0' }],
   selectedNodeId: null,
   selectedEdgeId: null,
@@ -532,6 +537,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return edges.length === s.edges.length ? s : { ...withHistory(s), edges, selectedEdgeId: null, selectedEdgeIds: [], geometryRevision: s.geometryRevision + 1 };
   }),
   setViewport: viewport => set({ viewport }),
+  setRouting: routing => set(s => s.routing === routing ? s : { routing, geometryRevision: s.geometryRevision + 1 }),
   selectNode: (id, additive = false) => set(s => {
     if (!id) return { selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [] };
     if (!additive) return { selectedNodeId: id, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [id] };
@@ -648,14 +654,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const data = normalizeCanvasData(parsed, get().viewport);
       if (!data) return;
       const spaces = data.spaces.length ? data.spaces : [{ name: 'TV set', color: '#c7d2fe' }, { name: 'Control room', color: '#bbf7d0' }];
-      set(s => ({ nodes: data.nodes.map(n => ({ ...n, position: snapXY(n.position), ports: n.ports.flatMap(p => expandLabels([p.label]).map((label, i) => ({ ...p, id: i ? nanoid(8) : p.id, label, signalType: p.signalType ?? templateSignal(label) }))) })), edges: data.edges, viewport: data.viewport, spaces, vlans: data.vlans, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
+      set(s => ({ nodes: data.nodes.map(n => ({ ...n, position: snapXY(n.position), ports: n.ports.flatMap(p => expandLabels([p.label]).map((label, i) => ({ ...p, id: i ? nanoid(8) : p.id, label, signalType: p.signalType ?? templateSignal(label) }))) })), edges: data.edges, viewport: data.viewport, routing: documentRouting(data), spaces, vlans: data.vlans, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
     } catch { /* Ignore corrupt or unavailable browser storage. */ }
   },
   loadShared: input => {
     const data = normalizeCanvasData(input, get().viewport);
     if (!data) return;
     const nodes = data.nodes.map(node => ({ ...node, position: snapXY(node.position) }));
-    set(s => ({ nodes, edges: data.edges, spaces: data.spaces, vlans: data.vlans, viewport: data.viewport, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
+    set(s => ({ nodes, edges: data.edges, spaces: data.spaces, vlans: data.vlans, viewport: data.viewport, routing: documentRouting(data), selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
   },
   saveToStorage: () => {
     try {

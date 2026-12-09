@@ -522,3 +522,18 @@ describe('cable-first auto alignment', () => {
     for (let i = 0; i < routes.length; i++) for (let j = i + 1; j < routes.length; j++) expect(routesOverlap(routes[i].points, routes[j].points)).toBe(false);
   });
 });
+
+describe('routing mode', () => {
+  it('is saved with the document and invalidates routes when it changes', () => {
+    const store = useCanvasStore.getState();
+    store.setRouting('automatic');
+    const revision = useCanvasStore.getState().geometryRevision;
+    useCanvasStore.getState().setRouting('manual');
+    expect(useCanvasStore.getState().geometryRevision).toBe(revision + 1);
+    expect(canvasDataFromState(useCanvasStore.getState()).routing).toBe('manual');
+    useCanvasStore.getState().setRouting('manual');
+    expect(useCanvasStore.getState().geometryRevision).toBe(revision + 1);
+    useCanvasStore.getState().loadShared({ nodes: [], edges: [], spaces: [], vlans: [], viewport: { x: 0, y: 0, zoom: 1 }, routing: 'automatic' });
+    expect(useCanvasStore.getState().routing).toBe('automatic');
+  });
+});
