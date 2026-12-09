@@ -21,7 +21,11 @@ test('large canvas interaction baseline', async ({ page, createProject, request,
   await page.mouse.up({button:'middle'}); const panMs=performance.now()-panStart;
   const zoomStart=performance.now(); for(let i=0;i<12;i++) await page.mouse.wheel(0,i<6?100:-100);
   await page.waitForTimeout(250); const zoomMs=performance.now()-zoomStart;
-  await page.getByRole('button',{name:'100%',exact:true}).click();
+  // Frame samples cover pan and zoom; the reload below starts a fresh page.
+  const samples=await page.evaluate(() => (window as unknown as {ikoFrames:number[]}).ikoFrames.slice().sort((a,b)=>a-b));
+  // Back to the saved origin view so device 0 is on screen for the drag.
+  await page.evaluate(project => localStorage.removeItem(`iko-connect-viewport:${project}`), id); await page.reload();
+  await expect(page.locator('.device-layer [data-node-id]').first()).toBeVisible();
   const header = page.locator('[data-node-id="device-0"] .node-header'); await header.click();
   const box = (await header.boundingBox())!; const dragStart=performance.now();
   await page.mouse.move(box.x+10,box.y+8); await page.mouse.down();
@@ -36,7 +40,6 @@ test('large canvas interaction baseline', async ({ page, createProject, request,
   const saveStart=performance.now();await expect.poll(async()=> (await(await request.get(`/api/projects/${id}`)).json()).document.edges[0].targetNodeId).toBe('device-0');const saveLatencyMs=performance.now()-saveStart;
   const savedDocument=(await(await request.get(`/api/projects/${id}`)).json()).document;
   const serialization=await page.evaluate(doc=> {const start=performance.now(),text=JSON.stringify(doc),serialized=performance.now();localStorage.setItem('iko-performance-probe',text);const stored=performance.now();localStorage.removeItem('iko-performance-probe');return {jsonMs:serialized-start,storageMs:stored-serialized};},savedDocument);
-  const samples=await page.evaluate(() => (window as unknown as {ikoFrames:number[]}).ikoFrames.sort((a,b)=>a-b));
   const browserMetrics = (await metrics.send('Performance.getMetrics')).metrics;
   const report={label:process.env.IKO_PERF_LABEL??'current',browser:info.project.name,viewport:page.viewportSize(),nodes:500,cables:2000,bytes,loadMs,panMs,zoomMs,dragMs,bendMs,reconnectMs,saveLatencyMs,serialization,frameP95Ms:samples[Math.floor(samples.length*.95)],heapBytes:browserMetrics.find(item=>item.name==='JSHeapUsedSize')?.value,renderedNodes:await page.locator('.device-layer [data-node-id]').count(),renderedCables:await page.locator('.cable-layer [data-edge-id]').count(),svgElements:await page.locator('svg.canvas *').count()};
   console.log(JSON.stringify(report)); await info.attach('canvas-performance',{body:JSON.stringify(report,null,2),contentType:'application/json'});

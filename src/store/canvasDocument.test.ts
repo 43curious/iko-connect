@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Node } from '../types/graph';
-import { canvasDataFromState, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import { canvasDataFromState, documentRouting, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
 
 const source: Node = { id: 'source', label: 'Source', category: 'Custom', headerColor: '#000', position: { x: 0, y: 0 }, ports: [{ id: 'out', label: 'Out', side: 'output', signalType: 'analog_audio' }] };
 const target: Node = { id: 'target', label: 'Target', category: 'Custom', headerColor: '#000', position: { x: 300, y: 0 }, ports: [{ id: 'in', label: 'In', side: 'input', signalType: 'analog_audio' }] };
@@ -81,5 +81,26 @@ describe('canvas document normalization', () => {
     expect(normalizeCanvasData({ nodes: [source], edges: [{ id: 'invalid', sourceNodeId: 'source', sourcePortId: 'out', targetNodeId: 'source', targetPortId: 'out', waypoints: 'not-points' }] })).toBeNull();
     const used = new Set(['Room', 'Room-1']);
     expect(uniqueSpaceName('Room', used)).toBe('Room-2');
+  });
+});
+
+describe('document routing mode', () => {
+  const base = { nodes: [source, target], edges: [], viewport: { x: 0, y: 0, zoom: 1 }, spaces: [], vlans: [] };
+
+  it('keeps a valid routing mode and drops anything else', () => {
+    expect(normalizeCanvasData({ ...base, routing: 'manual' })?.routing).toBe('manual');
+    expect(normalizeCanvasData({ ...base, routing: 'sideways' })?.routing).toBeUndefined();
+    expect(canvasDataFromState({ ...base, routing: 'automatic' }).routing).toBe('automatic');
+  });
+
+  it('defaults older documents to automatic unless this browser had chosen manual', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', { getItem: (key: string) => store.get(key) ?? null });
+    try {
+      expect(documentRouting({})).toBe('automatic');
+      store.set('iko-connect-automatic-routing', 'false');
+      expect(documentRouting({})).toBe('manual');
+      expect(documentRouting({ routing: 'automatic' })).toBe('automatic');
+    } finally { vi.unstubAllGlobals(); }
   });
 });

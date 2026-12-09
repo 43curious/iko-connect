@@ -4,7 +4,8 @@ import { CATEGORY_COLORS, NODE_TYPES, recognizedLayout, templateSignal } from '.
 import { hasEthernetPort } from '../types/graph';
 import type { Edge, Node, Port, SignalType, Viewport, Vlan, XY } from '../types/graph';
 import { cableCorridorGap, GRID, nodeHeight, nodeWidth, portDirection, portPosition, snapToGrid, snapXY } from '../components/canvas/geometry';
-import { canvasDataFromState, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import { canvasDataFromState, canvasLimitError, documentRouting, normalizeCanvasData, uniqueSpaceName } from './canvasDocument';
+import type { RoutingMode } from './canvasDocument';
 import { createGraphIndex } from '../graph/indexes';
 import { CABLE_CATEGORIES, cableCategory } from '../graph/cableCategories';
 import type { CableCategory } from '../graph/cableCategories';
@@ -21,6 +22,8 @@ interface CanvasState {
   viewport: Viewport;
   spaces: Space[];
   vlans: Vlan[];
+  /** Cable routing mode, saved with the document. */
+  routing: RoutingMode;
   selectedNodeId: string | null;
   selectedEdgeId: string | null;
   selectedEdgeIds: string[];
@@ -28,6 +31,9 @@ interface CanvasState {
   selectedNodeIds: string[];
   draggingNodeId: string | null;
   portLayer: number;
+  /** A refusal to show the user, such as reaching the project size limit. */
+  notice: string | null;
+  clearNotice: () => void;
   /** Monotonic invalidation key for routing-relevant document changes. */
   geometryRevision: number;
   /** Original document captured for an in-progress UI transaction. */
@@ -37,7 +43,7 @@ interface CanvasState {
   addNode: (type: string, position: XY) => void;
   addCustomNode: (label: string, inputs: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], outputs: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], position: XY, category?: string, catalogId?: string, bidirectional?: (string | Pick<Port, 'label' | 'signalType' | 'position' | 'groupId'>)[], emoji?: string, layout?: Node['layout']) => void;
   pasteNodes: (nodes: Node[], edges: Edge[], offset: XY) => void;
-  importCanvas: (data: Snapshot & { viewport: Viewport }) => void;
+  importCanvas: (data: Snapshot & { viewport: Viewport; routing?: RoutingMode }) => void;
   updateCatalogCategory: (catalogId: string, category: string, label?: string) => void;
   reassignCategory: (from: string, to: string) => void;
   updateNode: (id: string, updates: Partial<Node>) => void;
@@ -52,6 +58,7 @@ interface CanvasState {
   resetEdgeRoute: (id: string) => void;
   deleteEdge: (id: string) => void;
   setViewport: (viewport: Viewport) => void;
+  setRouting: (routing: RoutingMode) => void;
   selectNode: (id: string | null, additive?: boolean) => void;
   selectEdge: (id: string | null, additive?: boolean) => void;
   selectEdges: (ids: string[]) => void;
@@ -78,11 +85,16 @@ interface CanvasState {
   undo: () => void;
   redo: () => void;
   loadFromStorage: () => void;
-  loadShared: (data: Snapshot & { viewport: Viewport }) => void;
+  loadShared: (data: Snapshot & { viewport: Viewport; routing?: RoutingMode }) => void;
   saveToStorage: () => void;
 }
 
 const STORAGE_KEY = 'audiopatch-graph';
+/** Refuse an addition that would take the project over its size limit, keeping the document unchanged. */
+const overLimit = (s: CanvasState, devices: number, cables: number) => {
+  const notice = canvasLimitError(s.nodes.length + devices, s.edges.length + cables);
+  return notice ? { notice } : undefined;
+};
 const snap = (s: CanvasState): Snapshot => ({ nodes: s.nodes, edges: s.edges, spaces: s.spaces, vlans: s.vlans });
 const withHistory = (s: CanvasState) => s.transaction ? {} : ({ past: [...s.past.slice(-49), snap(s)], future: [] });
 const snapshotChanged = (a: Snapshot, b: Snapshot) => JSON.stringify(a) !== JSON.stringify(b);
@@ -373,6 +385,7 @@ const exampleGraph = (): Snapshot => {
 export const useCanvasStore = create<CanvasState>((set, get) => ({
   ...exampleGraph(),
   viewport: { x: 0, y: 0, zoom: 1 },
+  routing: 'automatic',
   spaces: [{ name: 'TV set', color: '#c7d2fe' }, { name: 'Control room', color: '#bbf7d0' }],
   selectedNodeId: null,
   selectedEdgeId: null,
@@ -385,8 +398,11 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   transaction: null,
   past: [],
   future: [],
-  addNode: (type, position) => set(s => ({ ...withHistory(s), nodes: [...s.nodes, firstFree(makeNode(type, position), s.nodes)], geometryRevision: s.geometryRevision + 1 })),
+  notice: null,
+  clearNotice: () => set({ notice: null }),
+  addNode: (type, position) => set(s => overLimit(s, 1, 0) ?? ({ ...withHistory(s), nodes: [...s.nodes, firstFree(makeNode(type, position), s.nodes)], geometryRevision: s.geometryRevision + 1 })),
   addCustomNode: (label, inputs, outputs, position, category = 'Custom', catalogId, bidirectional = [], emoji, requestedLayout) => set(s => {
+    const refused = overLimit(s, 1, 0); if (refused) return refused;
     const layout = recognizedLayout(requestedLayout, category, catalogId);
     const directional = (items: typeof inputs, side: 'input' | 'output') => items.filter(Boolean).flatMap(x => {
       const capability = layout === 'patchbay' && (typeof x === 'string' || !x.position) ? 'bidirectional' : side;
@@ -400,6 +416,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   }),
   pasteNodes: (copies, copiedEdges, offset) => set(s => {
     if (!copies.length) return s;
+    const refused = overLimit(s, copies.length, copiedEdges.length); if (refused) return refused;
     const nodeIds = new Map<string, string>(), portIds = new Map<string, string>(), shifts = new Map<string, XY>();
     let occupied = s.nodes;
     const nodes = copies.map(copy => {
@@ -420,6 +437,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
   }),
   importCanvas: data => set(s => {
     if (!data.nodes.length) return s;
+    const refused = overLimit(s, data.nodes.length, data.edges.length); if (refused) return refused;
     const usedNames = new Set(s.spaces.map(space => space.name)), spaceNames = new Map<string, string>();
     const importedNames = [...new Set([...data.spaces.map(space => space.name), ...data.nodes.map(node => node.space).filter(Boolean) as string[]])];
     importedNames.forEach(name => spaceNames.set(name, uniqueSpaceName(name, usedNames)));
@@ -486,6 +504,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const first = firstNode?.ports.find(item => item.id === firstPortId), second = secondNode?.ports.find(item => item.id === secondPortId);
     if (!firstNode || !secondNode || !first || !second) return undefined;
     if (!portsAreCompatible(first, second)) return `${first.label} and ${second.label} cannot be connected.`;
+    const limit = canvasLimitError(s.nodes.length, s.edges.length + 1); if (limit) return limit;
     const forward = canConnect(first, second);
     const sourceNodeId = forward ? firstNodeId : secondNodeId, sourcePortId = forward ? firstPortId : secondPortId;
     const targetNodeId = forward ? secondNodeId : firstNodeId, targetPortId = forward ? secondPortId : firstPortId;
@@ -532,6 +551,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     return edges.length === s.edges.length ? s : { ...withHistory(s), edges, selectedEdgeId: null, selectedEdgeIds: [], geometryRevision: s.geometryRevision + 1 };
   }),
   setViewport: viewport => set({ viewport }),
+  setRouting: routing => set(s => s.routing === routing ? s : { routing, geometryRevision: s.geometryRevision + 1 }),
   selectNode: (id, additive = false) => set(s => {
     if (!id) return { selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [] };
     if (!additive) return { selectedNodeId: id, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [id] };
@@ -648,14 +668,14 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
       const data = normalizeCanvasData(parsed, get().viewport);
       if (!data) return;
       const spaces = data.spaces.length ? data.spaces : [{ name: 'TV set', color: '#c7d2fe' }, { name: 'Control room', color: '#bbf7d0' }];
-      set(s => ({ nodes: data.nodes.map(n => ({ ...n, position: snapXY(n.position), ports: n.ports.flatMap(p => expandLabels([p.label]).map((label, i) => ({ ...p, id: i ? nanoid(8) : p.id, label, signalType: p.signalType ?? templateSignal(label) }))) })), edges: data.edges, viewport: data.viewport, spaces, vlans: data.vlans, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
+      set(s => ({ nodes: data.nodes.map(n => ({ ...n, position: snapXY(n.position), ports: n.ports.flatMap(p => expandLabels([p.label]).map((label, i) => ({ ...p, id: i ? nanoid(8) : p.id, label, signalType: p.signalType ?? templateSignal(label) }))) })), edges: data.edges, viewport: data.viewport, routing: documentRouting(data), spaces, vlans: data.vlans, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
     } catch { /* Ignore corrupt or unavailable browser storage. */ }
   },
   loadShared: input => {
     const data = normalizeCanvasData(input, get().viewport);
     if (!data) return;
     const nodes = data.nodes.map(node => ({ ...node, position: snapXY(node.position) }));
-    set(s => ({ nodes, edges: data.edges, spaces: data.spaces, vlans: data.vlans, viewport: data.viewport, selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
+    set(s => ({ nodes, edges: data.edges, spaces: data.spaces, vlans: data.vlans, viewport: data.viewport, routing: documentRouting(data), selectedNodeId: null, selectedEdgeId: null, selectedEdgeIds: [], selectedVlanId: null, selectedNodeIds: [], past: [], future: [], transaction: null, geometryRevision: s.geometryRevision + 1 }));
   },
   saveToStorage: () => {
     try {

@@ -61,6 +61,10 @@ export const migrations: Migration[] = [
 ) STRICT;
 CREATE INDEX password_resets_user ON password_resets(user_id);
 CREATE INDEX password_resets_expiry ON password_resets(expires_at);` },
+{ version: 5, sql: `ALTER TABLE project_shares ADD COLUMN snapshot TEXT;
+ALTER TABLE project_shares ADD COLUMN snapshot_schema_version INTEGER;
+ALTER TABLE project_shares ADD COLUMN routes TEXT;
+ALTER TABLE project_shares ADD COLUMN published_at INTEGER;` },
 ];
 
 /** Adopt legacy databases and apply each upgrade atomically. Unknown future schemas fail closed. */

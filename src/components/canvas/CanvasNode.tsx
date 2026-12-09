@@ -14,12 +14,16 @@ type Props = {
   touchTargets?: boolean;
   reconnecting?: boolean;
   connection?: { nodeId: string; port: Port };
+  /** Outputs of this device that feed more than one cable, by port id. */
+  fanOut?: ReadonlyMap<string, number>;
+  /** Large diagram at low zoom: draw the device outline and name only. */
+  overview?: boolean;
   onPortDown: (node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => void;
   onPortUp: (node: Node, port: Port, e: React.PointerEvent<SVGCircleElement>) => void;
   onPortClick: (node: Node, port: Port) => void;
 };
 
-function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, onPortDown, onPortUp, onPortClick }: Props) {
+function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false, touchTargets = false, reconnecting = false, connection, fanOut, overview = false, onPortDown, onPortUp, onPortClick }: Props) {
   const updateNode = useCanvasStore(s => s.updateNode);
   const selectNode = useCanvasStore(s => s.selectNode);
   const setDraggingNode = useCanvasStore(s => s.setDraggingNode);
@@ -77,7 +81,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
   const dot = (port: Port, x: number, y: number) => {
     const active = connection?.nodeId === node.id && connection.port.id === port.id;
     const connectionState = !connection ? undefined : active ? 'active' : portsAreCompatible(connection.port, port) ? 'compatible' : 'incompatible';
-    return <ConnectionDot port={port} x={x} y={y} touchTarget={touchTargets && !readOnly} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
+    return <ConnectionDot port={port} x={x} y={y} fanOut={fanOut?.get(port.id)} touchTarget={touchTargets && !readOnly} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
   };
 
   const ethernetRail = (ports: Port[]) => {
@@ -98,10 +102,24 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
     </g>;
   };
 
-  return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={readOnly ? undefined : e => { e.stopPropagation(); if (!reconnecting) selectNode(node.id, e.shiftKey); }}>
+  // A flat offset rect instead of an SVG filter: filters force an offscreen
+  // pass per device on every repaint.
+  const body = <>
+    <rect className="node-shadow" y={2} width={w} height={h} fill="#0f172a" opacity={0.07} pointerEvents="none" />
+    <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#e0e0e0'} strokeWidth={selected ? 2 : 1} />
+  </>;
+
+  const select = readOnly ? undefined : (e: React.PointerEvent<SVGGElement>) => { e.stopPropagation(); if (!reconnecting) selectNode(node.id, e.shiftKey); };
+  if (overview) return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={select}>
+    <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#cbd5e1'} strokeWidth={selected ? 2 : 1} />
+    <rect className="node-header" width={w} height={compact ? h : HEADER_HEIGHT} fill={node.headerColor} onPointerDown={startDrag} />
+    <text className="node-header-label" x={10} y={22} fill="#fff" fontSize={13} fontWeight={700} pointerEvents="none">{node.label}</text>
+  </g>;
+
+  return <g data-node-id={node.id} transform={`translate(${node.position.x} ${node.position.y})`} onPointerDown={select}>
     {highlightColor && <rect className="vlan-node-highlight" x={-7} y={-7} width={w + 14} height={h + 14} rx={9} fill={highlightColor} stroke={highlightColor} pointerEvents="none" />}
     {compact ? <>
-      <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#e0e0e0'} strokeWidth={selected ? 2 : 1} filter="url(#nodeShadow)" />
+      {body}
       <rect className="node-header" x={compactInput ? w - 6 : 0} width={6} height={h} fill={node.headerColor} onPointerDown={startDrag} />
       <rect className="node-header" x={compactInput ? 0 : 6} width={w - 6} height={h} fill="transparent" onPointerDown={startDrag} />
       <text className="node-header-label" x={compactInput ? w - 16 : 16} y={29} textAnchor={compactInput ? 'end' : 'start'} fill="#172033" fontSize={13} fontWeight={700} onPointerDown={startDrag} onDoubleClick={() => !readOnly && setRenaming(true)}>{node.label}</text>
@@ -109,7 +127,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
       {renaming && <foreignObject x={10} y={11} width={w - 20} height={25}><input autoFocus maxLength={200} defaultValue={node.label} onBlur={e => { updateNode(node.id, { label: e.currentTarget.value }); setRenaming(false); }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></foreignObject>}
       {dot(compactPort, compactInput ? 0 : w, GRID)}
     </> : ethernetSwitch ? <>
-      <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#e0e0e0'} strokeWidth={selected ? 2 : 1} filter="url(#nodeShadow)" />
+      {body}
       <rect x={1} y={1} width={w - 2} height={h - 2} fill="none" stroke={node.headerColor} strokeWidth={2} opacity={0.35} pointerEvents="none" />
       <rect className="node-header" x={0} y={switchNameStripeY(node)} width={w} height={40} fill={node.headerColor} onPointerDown={startDrag} />
       <text className="node-header-label" x={w / 2} y={switchNameStripeY(node) + 25} textAnchor="middle" fill="#fff" fontSize={14} fontWeight={700} onPointerDown={startDrag} onDoubleClick={() => !readOnly && setRenaming(true)}>{node.label}</text>
@@ -117,7 +135,7 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
       {ethernetRail(ethernet)}
       {node.ports.filter(port => !isEthernetRail(node, port)).map(port => { const point = positionOf(port.id), x = point.x - node.position.x, top = point.y === node.position.y, y = top ? 40 : h - 14, fullLabel = label(port), shortLabel = fullLabel.length > 3 ? `${fullLabel.slice(0, 2)}…` : fullLabel; return <g key={port.id}><text x={x} y={y} textAnchor="middle" fontSize={9} fill="#555"><title>{fullLabel}</title>{shortLabel}</text>{dot(port, x, top ? 0 : h)}</g>; })}
     </> : <>
-      <rect width={w} height={h} fill="#fff" stroke={selected ? '#2196F3' : '#e0e0e0'} strokeWidth={selected ? 2 : 1} filter="url(#nodeShadow)" />
+      {body}
       <rect className="node-header" width={w} height={HEADER_HEIGHT} fill={node.headerColor} onPointerDown={startDrag} />
       <rect y={24} width={w} height={10} fill={node.headerColor} onPointerDown={startDrag} />
       {node.emoji && <text x={10} y={22} fill="#fff" fontSize={14} pointerEvents="none">{node.emoji}</text>}

@@ -1,4 +1,4 @@
-import { normalizeCanvasData, uniqueSpaceName } from '../../store/canvasDocument';
+import { documentLimitError, normalizeCanvasData, uniqueSpaceName } from '../../store/canvasDocument';
 import type { CanvasData } from '../../store/canvasDocument';
 import { migrateDocument } from '../../store/documentMigrations';
 
@@ -23,13 +23,16 @@ export const protectedViewJson = async (canvas: SharedCanvas, password: string) 
   return JSON.stringify({ type: 'iko-connect-protected', version: 1, salt: base64(salt), iv: base64(iv), data: base64(new Uint8Array(data)) } satisfies ProtectedDocument, null, 2);
 };
 
+class LimitError extends Error {}
 const normalizeDocument = (document: CanvasDocument): CanvasDocument | null => {
   if (document?.type !== 'iko-connect' || ![0, 1].includes(document.version) || typeof document.readOnly !== 'boolean') return null;
+  const limit = documentLimitError(document.canvas); if (limit) throw new LimitError(limit);
   const canvas = migrateDocument(document.canvas, document.version);
   return canvas ? { ...document, version: 1, canvas } : null;
 };
 
-export const openCanvasFile = async (text: string, password = ''): Promise<CanvasDocument | 'password-required' | null> => {
+/** A file over the project size limit resolves to `{ error }` with the reason, never a truncated canvas. */
+export const openCanvasFile = async (text: string, password = ''): Promise<CanvasDocument | 'password-required' | { error: string } | null> => {
   try {
     const file = JSON.parse(text) as CanvasDocument | ProtectedDocument;
     const plain = normalizeDocument(file as CanvasDocument);
@@ -41,5 +44,5 @@ export const openCanvasFile = async (text: string, password = ''): Promise<Canva
     const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(file.iv) }, key, bytes(file.data));
     const document = JSON.parse(decoder.decode(data)) as CanvasDocument;
     return normalizeDocument(document);
-  } catch { return null; }
+  } catch (error) { return error instanceof LimitError ? { error: error.message } : null; }
 };

@@ -37,7 +37,7 @@ describe('database upgrades and recovery', () => {
       const document=JSON.stringify({nodes:[{id:'node',ports:[{id:'port'}]}],edges:[{id:'cable',sourcePortId:'port',waypoints:[{x:32,y:64}]}]});
       db.prepare('INSERT INTO projects VALUES (?, ?, ?, ?, 1, 7, 2, 1, 1)').run('project','user','Title',document);
       db.prepare('INSERT INTO user_libraries VALUES (?, ?, 4, 1)').run('user','{"presets":[]}');
-      db.prepare('INSERT INTO project_shares VALUES (?, ?, 0)').run('project', 'test-only-view-token');
+      db.prepare('INSERT INTO project_shares (project_id, token, automatic_routing) VALUES (?, ?, 0)').run('project', 'test-only-view-token');
       db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, 1)').run('old-session', 'user', 'old-csrf', Date.now()+60_000);
       db.prepare('INSERT INTO password_resets VALUES (?, ?, ?, 1)').run('old-reset-hash', 'user', Date.now()+60_000);
       const backup = backupDatabase(source,join(directory,'backups'),2);

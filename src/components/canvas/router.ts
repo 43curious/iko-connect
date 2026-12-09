@@ -501,28 +501,43 @@ const walkOrder = (a: Run, b: Run, end: 0 | 1, topologies: Topology[]) => {
 
 /** Cost of placing run `a` on the low side of run `b`. */
 const pairCost = (a: Run, b: Run, topologies: Topology[]) => {
-  const order = walkOrder(a, b, 0, topologies) || walkOrder(a, b, 1, topologies);
+  const low = walkOrder(a, b, 0, topologies), high = walkOrder(a, b, 1, topologies);
+  // The ends disagree and one order would lay the runs on top of each other:
+  // weigh both ends, since an overlap costs far more than a crossing.
+  if (low && high && low !== high) {
+    const below = crossingsIfBelow(a, b);
+    if (Math.max(below, crossingsIfBelow(b, a)) >= OVERLAP_COST) return below;
+  }
+  const order = low || high;
   return order ? (order > 0 ? 2 : 0) : crossingsIfBelow(a, b);
 };
 
-/** Insert tracks one by one at the position that adds the fewest crossings. */
+/**
+ * Insert tracks one by one at the position that adds the fewest crossings.
+ * Each insertion scores every slot with prefix sums, so a channel of n tracks
+ * costs O(n²) pair comparisons (a plain sort would need a transitive order,
+ * which crossing costs are not).
+ */
 const orderTracks = (tracks: Track[], topologies: Topology[]) => {
   const seeded = [...tracks].sort((a, b) => a.line - b.line || a.lo - b.lo || a.hi - b.hi
     || a.lead.net.localeCompare(b.lead.net) || a.lead.route - b.lead.route || a.lead.index - b.lead.index);
-  // Large channels: pairwise comparison sort (O(n log n)) instead of insertion.
-  if (seeded.length > 48) return seeded.sort((a, b) => pairCost(a.lead, b.lead, topologies) - pairCost(b.lead, a.lead, topologies) || a.line - b.line);
   const ordered: Track[] = [];
   for (const track of seeded) {
-    let bestSlot = ordered.length, bestCost = Infinity;
-    for (let slot = 0; slot <= ordered.length; slot++) {
-      let cost = 0;
-      for (let i = 0; i < ordered.length; i++) {
-        cost += i < slot ? pairCost(ordered[i].lead, track.lead, topologies) : pairCost(track.lead, ordered[i].lead, topologies);
-      }
-      // Fixed stubs keep their relative order; categories prefer to stay together.
-      for (let i = 0; i < ordered.length; i++) if (track.fixed && ordered[i].fixed && (i < slot) !== (ordered[i].line < track.line)) cost += 100;
-      const neighbours = [ordered[slot - 1], ordered[slot]].filter(Boolean);
-      cost += neighbours.some(item => item.lead.category !== track.lead.category) ? 0.25 : 0;
+    const n = ordered.length;
+    // below[i]: cost of ordered[i] sitting below the new track; above[i]: above it.
+    const below = new Float64Array(n + 1), above = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) {
+      const other = ordered[i];
+      // Fixed stubs keep their relative order.
+      const fixedPair = track.fixed && other.fixed;
+      below[i + 1] = below[i] + pairCost(other.lead, track.lead, topologies) + (fixedPair && other.line > track.line ? 100 : 0);
+      above[i + 1] = above[i] + pairCost(track.lead, other.lead, topologies) + (fixedPair && other.line < track.line ? 100 : 0);
+    }
+    let bestSlot = n, bestCost = Infinity;
+    for (let slot = 0; slot <= n; slot++) {
+      let cost = below[slot] + above[n] - above[slot];
+      // Categories prefer to stay together.
+      if ((slot > 0 && ordered[slot - 1].lead.category !== track.lead.category) || (slot < n && ordered[slot].lead.category !== track.lead.category)) cost += 0.25;
       if (cost < bestCost) { bestCost = cost; bestSlot = slot; }
     }
     ordered.splice(bestSlot, 0, track);
@@ -574,12 +589,21 @@ const nudge = (topologies: Topology[], scene: Scene, options: RouterOptions) => 
         else if (near >= highLine) max = Math.min(max, near);
       }
       const place = (ordered: Track[]) => {
-        const positions = [0];
-        for (let i = 1; i < ordered.length; i++) {
-          const gap = ordered[i].lead.category !== ordered[i - 1].lead.category ? options.categorySpacing : options.laneSpacing;
-          positions.push(positions[i - 1] + gap);
+        // Interval packing in the chosen order: a track sits just above every
+        // earlier track it overlaps along the channel, so tracks that never
+        // meet share a lane and the bank stays as narrow as the order allows.
+        const positions: number[] = [];
+        for (let i = 0; i < ordered.length; i++) {
+          let position = 0;
+          for (let j = 0; j < i; j++) {
+            const a = ordered[j], b = ordered[i];
+            if (a.lo > b.hi || b.lo > a.hi) continue;
+            const gap = a.lead.category !== b.lead.category ? options.categorySpacing : options.laneSpacing;
+            position = Math.max(position, positions[j] + gap);
+          }
+          positions.push(position);
         }
-        const width = positions.at(-1)!;
+        const width = Math.max(...positions);
         let scale = 1;
         const room = max - min - 2 * options.laneSpacing;
         if (Number.isFinite(room) && width > room) scale = Math.max(0.25, room / Math.max(1, width));
@@ -694,6 +718,13 @@ const reportCrossings = (routes: RoutedEdge[]) => {
   for (const route of routes) route.crossings.sort((a: CableCrossing, b: CableCrossing) => a.segmentIndex - b.segmentIndex || a.point.x - b.point.x || a.point.y - b.point.y || a.withEdgeId.localeCompare(b.withEdgeId));
 };
 
+/** Crossings between already-routed cables (for example published routes), keyed by cable id. */
+export const findCrossings = (routes: { id: string; points: XY[] }[]): Map<string, CableCrossing[]> => {
+  const routed: RoutedEdge[] = routes.map(route => ({ id: route.id, status: 'routed', points: route.points, path: '', crossings: [] }));
+  reportCrossings(routed);
+  return new Map(routed.map(route => [route.id, route.crossings]));
+};
+
 export const routeCables = (edges: EdgeRouteInput[], routingScene: RoutingScene, options: RouterOptions): RoutedEdge[] => {
   if (!edges.length) return [];
   const scene = linesFor(routingScene, 8);
@@ -747,7 +778,10 @@ export const routeCables = (edges: EdgeRouteInput[], routingScene: RoutingScene,
       congestion.update(topologies[i].points, net, 1);
     });
   }
-  const nudged = nudge(topologies, scene, options);
+  // Nudge twice: the first pass widens banks, which lengthens the runs that
+  // lead into them; the second pass orders and spaces those longer runs.
+  const first = nudge(topologies, scene, options);
+  const nudged = nudge(topologies.map((topology, i) => topology.blocked ? topology : { ...topology, points: simplify(first[i], p => topology.pins.has(`${p.x},${p.y}`)) }), scene, options);
   const routes: RoutedEdge[] = topologies.map((topology, i) => {
     const points = topology.blocked ? topology.points : simplify(nudged[i], p => topology.pins.has(`${p.x},${p.y}`));
     return { id: topology.edge.id, status: 'routed', points, path: toPath(points), crossings: [], ...(topology.blocked ? { blocked: true } : {}) };

@@ -216,6 +216,62 @@ export const pointsToRoundedSvgPath = (input: XY[]) => {
   return commands.join(' ');
 };
 
+export const CABLE_HOP_RADIUS = 4;
+
+/**
+ * Rounded orthogonal path whose horizontal runs hop over the given crossing
+ * points, so a crossing never reads as a T-junction. Hops closer than their
+ * width merge into one wider arc; hops too near a corner are skipped.
+ */
+export const pointsToCableSvgPath = (input: XY[], hops: readonly XY[] = []) => {
+  if (!hops.length) return pointsToRoundedSvgPath(input);
+  const points = simplifyOrthogonalPoints(input);
+  if (points.length < 2) return pointsToSvgPath(points);
+  const radius = (i: number) => i <= 0 || i >= points.length - 1 ? 0 : Math.min(CABLE_LANE_SPACING / 2,
+    (Math.abs(points[i - 1].x - points[i].x) + Math.abs(points[i - 1].y - points[i].y)) / 2,
+    (Math.abs(points[i + 1].x - points[i].x) + Math.abs(points[i + 1].y - points[i].y)) / 2);
+  const commands = [`M${points[0].x},${points[0].y}`];
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i], b = points[i + 1], horizontal = a.y === b.y;
+    const direction = horizontal ? Math.sign(b.x - a.x) : Math.sign(b.y - a.y);
+    const end = horizontal ? b.x - direction * radius(i + 1) : b.y - direction * radius(i + 1);
+    if (horizontal && direction) {
+      const start = a.x + direction * radius(i);
+      const low = Math.min(start, end) + CABLE_HOP_RADIUS + 1, high = Math.max(start, end) - CABLE_HOP_RADIUS - 1;
+      const xs = [...new Set(hops.filter(hop => hop.y === a.y && hop.x >= low && hop.x <= high).map(hop => hop.x))]
+        .sort((p, q) => direction * (p - q));
+      // Bulge upward on screen whichever way the run is drawn.
+      const sweep = direction > 0 ? 1 : 0;
+      for (let k = 0; k < xs.length;) {
+        const from = xs[k] - direction * CABLE_HOP_RADIUS;
+        let to = xs[k] + direction * CABLE_HOP_RADIUS;
+        while (k + 1 < xs.length && direction * (xs[k + 1] - direction * CABLE_HOP_RADIUS - to) <= 0) to = xs[++k] + direction * CABLE_HOP_RADIUS;
+        k++;
+        commands.push(`H${from}`, `A${Math.abs(to - from) / 2},${CABLE_HOP_RADIUS} 0 0 ${sweep} ${to},${a.y}`);
+      }
+    }
+    commands.push(horizontal ? `H${end}` : `V${end}`);
+    if (i + 1 < points.length - 1) {
+      const corner = b, next = points[i + 2], r = radius(i + 1);
+      commands.push(`Q${corner.x},${corner.y} ${corner.x + Math.sign(next.x - corner.x) * r},${corner.y + Math.sign(next.y - corner.y) * r}`);
+    }
+  }
+  return commands.join(' ');
+};
+
+/** Label anchor: the middle of the longest run, so a label always sits on its cable. */
+export const cableLabelAnchor = (input: XY[]): { point: XY; horizontal: boolean } | undefined => {
+  const points = simplifyOrthogonalPoints(input);
+  if (points.length < 2) return undefined;
+  let best = 0, length = -1;
+  for (let i = 0; i < points.length - 1; i++) {
+    const run = Math.abs(points[i + 1].x - points[i].x) + Math.abs(points[i + 1].y - points[i].y);
+    if (run > length) { length = run; best = i; }
+  }
+  const a = points[best], b = points[best + 1];
+  return { point: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, horizontal: a.y === b.y };
+};
+
 const routeCost = (sourceLead: XY, targetLead: XY, laneY: number) => Math.abs(sourceLead.y - laneY) + Math.abs(sourceLead.x - targetLead.x) + Math.abs(targetLead.y - laneY);
 const pathLength = (points: XY[]) => points.slice(1).reduce((sum, point, i) => sum + Math.abs(point.x - points[i].x) + Math.abs(point.y - points[i].y), 0);
 const bendCount = (points: XY[]) => points.slice(1, -1).filter((point, i) => (points[i].x === point.x) !== (point.x === points[i + 2].x)).length;
