@@ -15,7 +15,7 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-beha
 .connection-dot.active { stroke: #18181b; stroke-width: 2.5; }
 .connection-dot.compatible { stroke-width: 3; filter: drop-shadow(0 0 3px #2563eb); }
 .connection-dot.incompatible { opacity: .25; }
-.edge:hover path:last-child { stroke-width: 3; }
+.edge:hover .edge-stroke { stroke-width: 3; }
 .space-box rect { fill-opacity: .18; stroke-opacity: .9; stroke-dasharray: 8 6; }
 .space-box text { fill: #3f3f46; font-size: 13px; font-weight: 600; pointer-events: none; }
 .project-bar { position: fixed; top: 0; left: 0; z-index: 20; display: flex; align-items: center; gap: 12px; width: 100%; height: 56px; padding: 0 16px; border-bottom: 1px solid var(--border); background: var(--background); }
@@ -182,7 +182,7 @@ html, body, #root { width: 100%; height: 100%; overflow: hidden; overscroll-beha
 .route-bend-preview { fill: #dbeafe; fill-opacity: .7; stroke: #2563eb; stroke-width: 2; stroke-dasharray: 3 2; }
 .route-bend.active, .route-run:focus-visible, .route-bend:focus-visible { fill: #bfdbfe; stroke: #1d4ed8; stroke-width: 3; outline: none; }
 .edge:focus-visible { outline: none; }
-.edge:focus-visible path:nth-of-type(3) { stroke: #2563eb; stroke-width: 4; }
+.edge:focus-visible .edge-stroke { stroke: #2563eb; stroke-width: 4; }
 foreignObject input { height: 22px; margin: 0; border: 0; border-radius: 0; padding: 0 4px; }
 .editor-loading { display: grid; min-height: 100dvh; place-items: center; color: var(--muted-foreground); font-size: 14px; }
 @media (pointer: coarse) {

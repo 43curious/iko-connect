@@ -44,12 +44,20 @@ const idleRouteEdit: RouteEdit = { adding: false, bend: null, draft: null };
 const AUTOMATIC_ROUTING_KEY = 'iko-connect-automatic-routing';
 const FloatingToolbar = lazy(() => import('../panels/FloatingToolbar'));
 
+const NO_POINTS: XY[] = [];
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
 const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
   && a.sourceNodeId === b.sourceNodeId && a.targetNodeId === b.targetNodeId
   && samePoint(a.source, b.source) && samePoint(a.target, b.target)
   && a.sourceSide === b.sourceSide && a.targetSide === b.targetSide && a.category === b.category
   && JSON.stringify(a.waypoints ?? []) === JSON.stringify(b.waypoints ?? []);
+
+/** Crossings drawn as hops on this cable's horizontal runs, ignoring cables that are being moved. */
+const cableHops = (route: RoutedEdge, moving: ReadonlySet<string>) => {
+  const hops = route.crossings.filter(crossing => !moving.has(crossing.withEdgeId)
+    && route.points[crossing.segmentIndex]?.y === route.points[crossing.segmentIndex + 1]?.y).map(crossing => crossing.point);
+  return hops.length ? hops : undefined;
+};
 
 type CloudProject = { id: string; title: string; document: CanvasData; revision: number; csrfToken: string; disableCulling?: boolean };
 type ProjectView = { title: string; document: CanvasData; automaticRouting: boolean };
@@ -619,16 +627,16 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
     // routeInputs/nodes are intentionally invalidated by geometryRevision.
   }, [s.geometryRevision, s.draggingNodeId, automaticRouting]);
 
-  const edgeRoutes = useMemo(() => {
+  type DrawnRoute = { path: string; points: XY[]; blocked?: boolean; hops?: XY[] };
+  const edgeRoutes = useMemo((): Map<string, DrawnRoute> => {
     if (!automaticRouting) return manualRouteCache.current.route(routeInputs);
     const draggedNode = s.draggingNodeId ? graphIndex.nodeById.get(s.draggingNodeId) : undefined;
-    type DrawnRoute = { path: string; points: XY[]; blocked?: boolean };
+    const moving = new Set(draggedNode ? routeInputs.filter(input => input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id).map(input => input.id) : []);
     return new Map<string, DrawnRoute>(routeInputs.map((input): [string, DrawnRoute] => {
       const cached = sameRouteInput(routeInputCache.current.get(input.id), input) ? routeCache.current.get(input.id) : undefined;
-      const attached = draggedNode && (input.sourceNodeId === draggedNode.id || input.targetNodeId === draggedNode.id);
       // A cached route always has geometry; anything else falls back to a
       // flagged manual route below so a cable is never hidden.
-      if (cached?.path && !attached) return [input.id, cached];
+      if (cached?.path && !moving.has(input.id)) return [input.id, { ...cached, hops: cableHops(cached, moving) }];
       const points = routeOrthogonalConnection(input.source, input.target, {
         sourceSide: input.sourceSide, targetSide: input.targetSide,
         portMargin: PORT_MARGIN, waypoints: input.waypoints,
@@ -855,15 +863,12 @@ export default function Canvas({ project, view }: { project?: CloudProject; view
       {copyNotice && <span role="status">{copyNotice}</span>}
     </aside>}
     <svg ref={svgRef} className={`canvas${editingRoute && routeEdit.adding ? ' placing-bend' : ''}`} onPointerDownCapture={addBend} onPointerDown={panStart} onPointerMove={event => { moveDraft(event); previewBend(event); }} onPointerLeave={() => setBendPreview(null)} onPointerUp={clearDraft} onDoubleClick={addBendOnCable}>
-      <defs>
-        <filter id="nodeShadow"><feDropShadow dx="0" dy="2" stdDeviation="3" floodOpacity="0.15" /></filter>
-      </defs>
       <rect width="100%" height="100%" fill="#fafafa" />
       <g data-canvas-scene transform={`translate(${s.viewport.x} ${s.viewport.y}) scale(${s.viewport.zoom})`}>
         {spaceBoxes.map(b => <g className="space-box" key={b.name} onPointerDown={readOnly ? undefined : e => dragSpace(b.name, e)}><rect x={b.x} y={b.y} width={b.w} height={b.h} fill={b.color} stroke={b.color} /><text x={b.x + 10} y={b.y + 20}>{b.name}</text></g>)}
         <g className="cable-layer">{visibleEdges.map(item => {
           const route = !automaticRouting && routeEdit.draft && item.edge.id === s.selectedEdgeId ? guideRoute : edgeRoutes.get(item.edge.id);
-          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? []} blocked={!!(route && 'blocked' in route && route.blocked)} onCableDown={cableDown} />;
+          return <CanvasEdge key={item.edge.id} edge={item.edge} sourcePort={item.sourcePort} source={item.source} target={item.target} selected={selectedCables.has(item.edge.id)} manual={!automaticRouting} dimmed={isCableDimmed(cableHighlight, item.sourcePort, item.targetPort, selectedCables.has(item.edge.id), selectedCables.size > 0)} path={route?.path} points={route?.points ?? NO_POINTS} hops={route && 'hops' in route ? route.hops as XY[] | undefined : undefined} blocked={!!(route && 'blocked' in route && route.blocked)} onCableDown={cableDown} />;
         })}</g>
         <g className="device-layer">{visibleNodes.map(n => <CanvasNode key={n.id} node={n} geometry={geometryIndex.byNodeId.get(n.id)!} selected={s.selectedNodeId === n.id || selectedNodes.has(n.id)} highlightColor={highlightedNodes.has(n.id) ? selectedVlan?.color : undefined} readOnly={readOnly} touchTargets={touchTargets} reconnecting={!!replug} connection={connection ? { nodeId: connection.node.id, port: connection.port } : undefined} onPortDown={portDown} onPortUp={portUp} onPortClick={portClick} />)}</g>
         {cableSelectionBox && <rect className="cable-selection-box" {...{ x: cableSelectionBox.x, y: cableSelectionBox.y, width: cableSelectionBox.w, height: cableSelectionBox.h }} vectorEffect="non-scaling-stroke" pointerEvents="none" />}
