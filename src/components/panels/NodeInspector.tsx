@@ -20,7 +20,7 @@ const buildPorts = (groups: PortGroup[]): Port[] => groups.flatMap(group => Arra
 
 export default function NodeInspector({ categories }: { categories: string[] }) {
   const selectedNodeId = useCanvasStore(state => state.selectedNodeId);
-  const node = useCanvasStore(useShallow(state => { const selected = state.nodes.find(item => item.id === selectedNodeId); return selected ? { id: selected.id, label: selected.label, category: selected.category, headerColor: selected.headerColor, catalogId: selected.catalogId, layout: selected.layout, ports: selected.ports, space: selected.space, vlanIds: selected.vlanIds, notes: selected.notes } : null; }));
+  const node = useCanvasStore(useShallow(state => { const selected = state.nodes.find(item => item.id === selectedNodeId); return selected ? { id: selected.id, label: selected.label, category: selected.category, headerColor: selected.headerColor, catalogId: selected.catalogId, layout: selected.layout, ethernetFace: selected.ethernetFace, ports: selected.ports, space: selected.space, vlanIds: selected.vlanIds, notes: selected.notes } : null; }));
   const updateNode = useCanvasStore(state => state.updateNode), deleteNode = useCanvasStore(state => state.deleteNode);
   const beginTransaction = useCanvasStore(state => state.beginTransaction), commitTransaction = useCanvasStore(state => state.commitTransaction);
   const portLayer = useCanvasStore(state => state.portLayer), setPortLayer = useCanvasStore(state => state.setPortLayer);
@@ -57,6 +57,9 @@ export default function NodeInspector({ categories }: { categories: string[] }) 
         <label>Category<NativeSelect value={node.category} onChange={event => updateNode(node.id, { category: event.target.value, headerColor: CATEGORY_COLORS[event.target.value] ?? CATEGORY_COLORS.Custom })}>{categories.map(category => <option key={category}>{category}</option>)}</NativeSelect></label>
         <label>Space<NativeSelect value={node.space ?? ''} onChange={event => updateNode(node.id, { space: event.target.value })}><option value="">No space</option>{spaces.map(space => <option key={space.name} value={space.name}>{space.name}</option>)}</NativeSelect></label>
       </div>
+      {layout === 'ethernet-switch' && <div className="inspector-field-pair">
+        <label>Ethernet ports<NativeSelect value={node.ethernetFace ?? 'bottom'} onChange={event => updateNode(node.id, { ethernetFace: event.target.value === 'top' ? 'top' : undefined })}><option value="bottom">Facing down</option><option value="top">Facing up</option></NativeSelect></label>
+      </div>}
     </div>
     <details className="inspector-section inspector-ports" open><summary><span>Ports</span><span className="inspector-section-meta">{node.ports.length}</span><ChevronDown aria-hidden="true" /></summary>
       <PortGroupEditor key={node.id} compact layout={layout} groups={groups}

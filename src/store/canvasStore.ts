@@ -535,7 +535,7 @@ export const useCanvasStore = create<CanvasState>((set, get) => ({
     const next = { ...candidate, vlanIds: assignments.length ? assignments : undefined };
     const nodes = s.nodes.map(node => node.id === id ? next : node);
     if (JSON.stringify(current) === JSON.stringify(next)) return s;
-    const geometryUpdate = !samePosition(current.position, next.position) || current.layout !== next.layout || current.ports !== next.ports;
+    const geometryUpdate = !samePosition(current.position, next.position) || current.layout !== next.layout || current.ports !== next.ports || current.ethernetFace !== next.ethernetFace;
     if (!updates.ports) return { ...withHistory(s), nodes, geometryRevision: s.geometryRevision + Number(geometryUpdate) };
     const portIds = new Set(next.ports.map(item => item.id));
     const retained = s.edges.filter(edge => (edge.sourceNodeId !== id || portIds.has(edge.sourcePortId)) && (edge.targetNodeId !== id || portIds.has(edge.targetPortId)));

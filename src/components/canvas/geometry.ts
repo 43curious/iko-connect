@@ -34,8 +34,10 @@ export const ethernetPortPitch = (node: Node) => isEthernetSwitch(node) ? SWITCH
 export const ethernetLabelDepth = (node: Node) => isEthernetSwitch(node) ? GRID * 2 : Math.max(GRID * 2, Math.ceil((longestEthernetLabel(node) * 4.25 + 18) / GRID) * GRID);
 export const portSide = (port: Pick<Port, 'side' | 'position'> & Partial<Pick<Port, 'signalType'>>, layout?: Node['layout']): 'input' | 'output' => layout === 'ethernet-switch' ? (port.signalType === 'ethernet' || port.position === 'bottom' ? 'output' : 'input') : port.side === 'bidirectional' ? (port.position === 'right' || port.position === 'bottom' ? 'output' : 'input') : port.side;
 export type PortFace = 'north' | 'east' | 'south' | 'west';
-const switchFace = (port: Port): PortFace => port.signalType === 'ethernet' || port.position === 'bottom' ? 'south' : 'north';
-const switchRailSize = (node: Node) => Math.max(1, ...(['north', 'south'] as const).map(face => node.ports.filter(port => switchFace(port) === face).length));
+// Ethernet connectors share one rail on the edge the switch chooses (older
+// documents' per-port top/bottom positions are ignored); other connectors keep their own face.
+const switchFace = (node: Node, port: Port): PortFace => port.signalType === 'ethernet' ? node.ethernetFace === 'top' ? 'north' : 'south' : port.position === 'bottom' ? 'south' : 'north';
+const switchRailSize = (node: Node) => Math.max(1, ...(['north', 'south'] as const).map(face => node.ports.filter(port => switchFace(node, port) === face).length));
 const railNodeWidth = (ports: number, pitch: number) => {
   const span = Math.max(0, ports - 1) * pitch, minimum = Math.max(NODE_WIDTH, (ports + 1) * pitch);
   return span + Math.ceil((minimum - span) / GRID) * GRID;
@@ -44,18 +46,18 @@ export const nodeWidth = (node: Node) => {
   const ethernet = node.ports.filter(port => isEthernetRail(node, port)).length, pitch = ethernetPortPitch(node);
   return isEthernetSwitch(node) ? railNodeWidth(switchRailSize(node), pitch) : ethernet ? railNodeWidth(ethernet, pitch) : NODE_WIDTH;
 };
-export const portDirection = (node: Node, port: Port): PortFace => isEthernetSwitch(node) ? switchFace(port) : isEthernetRail(node, port) ? 'south' : portSide(port) === 'input' ? 'west' : 'east';
+export const portDirection = (node: Node, port: Port): PortFace => isEthernetSwitch(node) ? switchFace(node, port) : isEthernetRail(node, port) ? 'south' : portSide(port) === 'input' ? 'west' : 'east';
 export const nodeHeight = (node: Node) => {
   const ethernet = node.ports.some(port => isEthernetRail(node, port)), sidePorts = node.ports.filter(port => !isEthernetRail(node, port));
   if (isEthernetSwitch(node)) {
-    const rails = Number(node.ports.some(port => switchFace(port) === 'north')) + Number(node.ports.some(port => switchFace(port) === 'south'));
+    const rails = Number(node.ports.some(port => switchFace(node, port) === 'north')) + Number(node.ports.some(port => switchFace(node, port) === 'south'));
     return Math.max(100, ethernetLabelDepth(node) * Math.max(1, rails) + 40);
   }
   if (isSinglePortNode(node) && !ethernet) return GRID * 2;
   return snapToGrid(HEADER_HEIGHT + 18 + Math.max(sideHeight(sidePorts.filter(port => portSide(port) === 'input')), sideHeight(sidePorts.filter(port => portSide(port) === 'output')))) + (ethernet ? ethernetLabelDepth(node) : 0);
 };
 export const switchNameStripeY = (node: Node): number => {
-  const top = node.ports.some(port => switchFace(port) === 'north'), bottom = node.ports.some(port => switchFace(port) === 'south');
+  const top = node.ports.some(port => switchFace(node, port) === 'north'), bottom = node.ports.some(port => switchFace(node, port) === 'south');
   return top && !bottom ? nodeHeight(node) - 40 : bottom && !top ? 0 : nodeHeight(node) / 2 - 20;
 };
 

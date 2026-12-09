@@ -77,6 +77,28 @@ describe('component geometry', () => {
     expect(nodeHeight(ethernetSwitch)).toBe(100);
   });
 
+  it('turns a switch\'s Ethernet rail to the top when its ports face up, ignoring legacy per-port positions', () => {
+    const ports = [port('a', 'bidirectional', 'ethernet', 'bottom'), port('b', 'bidirectional', 'ethernet', 'top'), port('power', 'input', 'analog_audio', 'bottom')];
+    const down: Node = { ...node('switch'), layout: 'ethernet-switch', ports }, up: Node = { ...down, ethernetFace: 'top' };
+    expect(ports.map(item => portDirection(down, item))).toEqual(['south', 'south', 'south']);
+    expect(ports.map(item => portDirection(up, item))).toEqual(['north', 'north', 'south']);
+    expect(portPosition(up, 'a').y).toBe(0);
+    expect(portPosition(up, 'b').y).toBe(0);
+    expect(portPosition(up, 'power').y).toBe(nodeHeight(up));
+    // Only Ethernet facing up: the name stripe moves to the free bottom edge.
+    const upOnly: Node = { ...up, ports: ports.slice(0, 2) };
+    expect(switchNameStripeY(upOnly)).toBe(nodeHeight(upOnly) - 40);
+    expect(switchNameStripeY({ ...upOnly, ethernetFace: 'bottom' })).toBe(0);
+    expect(nodeWidth(upOnly)).toBe(nodeWidth({ ...upOnly, ethernetFace: undefined }));
+  });
+
+  it('recomputes cached port positions when a switch\'s Ethernet face changes', () => {
+    const down: Node = { ...node('switch'), layout: 'ethernet-switch', ports: [port('a', 'bidirectional', 'ethernet')] };
+    const before = createGeometryIndex([down]), up = { ...down, ethernetFace: 'top' as const };
+    const after = createGeometryIndex([up], before).byNodeId.get(up.id)!.ports.get('a')!;
+    expect(after).toEqual({ position: { x: portPosition(up, 'a').x, y: 0 }, direction: 'north' });
+  });
+
   it('places non-switch Ethernet ports on a centered bottom rail', () => {
     const ethernet = port('network', 'input', 'ethernet');
     const device: Node = { ...node('device', 120, 240), ports: [ethernet, port('audio', 'output')] };

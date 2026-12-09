@@ -38,6 +38,8 @@ export interface Node {
   ports: Port[];
   /** Optional physical layout variant. */
   layout?: 'ethernet-switch' | 'patchbay';
+  /** Which edge a switch's Ethernet connectors face; absent means the bottom. */
+  ethernetFace?: 'top' | 'bottom';
   space?: string;
   /** A networked component may participate in multiple project VLANs. */
   vlanIds?: string[];

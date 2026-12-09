@@ -84,19 +84,20 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
     return <ConnectionDot port={port} x={x} y={y} fanOut={fanOut?.get(port.id)} touchTarget={touchTargets && !readOnly} connectionState={connectionState} onPointerDown={readOnly || port.side === 'input' ? undefined : (item, e) => onPortDown(node, item, e)} onPointerUp={readOnly || port.side === 'output' ? undefined : (item, e) => onPortUp(node, item, e)} onClick={readOnly ? undefined : item => onPortClick(node, item)} />;
   };
 
-  const ethernetRail = (ports: Port[]) => {
+  /** The numbered Ethernet rail along the bottom edge, or along the top edge of a switch whose ports face up. */
+  const ethernetRail = (ports: Port[], top = false) => {
     if (!ports.length) return null;
     const xs = ports.map(port => positionOf(port.id).x - node.position.x);
     return <g className="ethernet-port-rail">
-      <text className="ethernet-port-heading" x={(xs[0] + xs.at(-1)!) / 2} y={h - 32} textAnchor="middle" fontSize={10} fontWeight={600} fill="#555">ETHERNET</text>
+      <text className="ethernet-port-heading" x={(xs[0] + xs.at(-1)!) / 2} y={top ? 39 : h - 32} textAnchor="middle" fontSize={10} fontWeight={600} fill="#555">ETHERNET</text>
       {ports.map((port, index) => {
         const number = port.label.match(/(\d+)\s*$/)?.[1] ?? String(index + 1);
         const alias = portLayer ? port.aliases?.[portLayer - 1] : undefined;
         const display = alias || number;
         const shortLabel = ethernetSwitch && alias && display.length > 3 ? `${display.slice(0, 2)}…` : display;
         return <g key={port.id}>
-          <text className="ethernet-port-number" x={xs[index]} y={h - 14} textAnchor="middle" fontSize={10} fill="#555"><title>{label(port)}</title>{shortLabel}</text>
-          {dot(port, xs[index], h)}
+          <text className="ethernet-port-number" x={xs[index]} y={top ? 21 : h - 14} textAnchor="middle" fontSize={10} fill="#555"><title>{label(port)}</title>{shortLabel}</text>
+          {dot(port, xs[index], top ? 0 : h)}
         </g>;
       })}
     </g>;
@@ -132,7 +133,8 @@ function CanvasNode({ node, geometry, selected, highlightColor, readOnly = false
       <rect className="node-header" x={0} y={switchNameStripeY(node)} width={w} height={40} fill={node.headerColor} onPointerDown={startDrag} />
       <text className="node-header-label" x={w / 2} y={switchNameStripeY(node) + 25} textAnchor="middle" fill="#fff" fontSize={14} fontWeight={700} onPointerDown={startDrag} onDoubleClick={() => !readOnly && setRenaming(true)}>{node.label}</text>
       {renaming && <foreignObject x={w / 2 - Math.min(140, w / 2 - 12)} y={switchNameStripeY(node) + 6} width={Math.min(280, w - 24)} height={28}><input autoFocus maxLength={200} defaultValue={node.label} onBlur={e => { updateNode(node.id, { label: e.currentTarget.value }); setRenaming(false); }} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }} /></foreignObject>}
-      {ethernetRail(ethernet)}
+      {ethernetRail(ethernet.filter(port => positionOf(port.id).y !== node.position.y))}
+      {ethernetRail(ethernet.filter(port => positionOf(port.id).y === node.position.y), true)}
       {node.ports.filter(port => !isEthernetRail(node, port)).map(port => { const point = positionOf(port.id), x = point.x - node.position.x, top = point.y === node.position.y, y = top ? 40 : h - 14, fullLabel = label(port), shortLabel = fullLabel.length > 3 ? `${fullLabel.slice(0, 2)}…` : fullLabel; return <g key={port.id}><text x={x} y={y} textAnchor="middle" fontSize={9} fill="#555"><title>{fullLabel}</title>{shortLabel}</text>{dot(port, x, top ? 0 : h)}</g>; })}
     </> : <>
       {body}

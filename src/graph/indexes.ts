@@ -64,7 +64,7 @@ export const createGeometryIndex = (nodes: Node[], previous?: GeometryIndex): Ge
   const byNodeId = new Map<string, NodeGeometry>();
   for (const node of nodes) {
     const cached = previous?.byNodeId.get(node.id);
-    if (cached && (cached.node === node || cached.node.position === node.position && cached.node.ports === node.ports && cached.node.layout === node.layout)) {
+    if (cached && (cached.node === node || cached.node.position === node.position && cached.node.ports === node.ports && cached.node.layout === node.layout && cached.node.ethernetFace === node.ethernetFace)) {
       byNodeId.set(node.id, cached);
       continue;
     }
