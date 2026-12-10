@@ -157,15 +157,11 @@ const finite = (value: number) => Number.isFinite(value) ? value : 0;
 const validPoint = (point: XY): XY => ({ x: finite(point.x), y: finite(point.y) });
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
 const axis = (side: PortSide) => side === 'north' || side === 'south' ? 'V' : 'H';
-const leadPoint = (point: XY, side: PortSide, margin: number): XY => {
+/** Unsnapped orthogonal port offset used by direct/fallback routing (manual mode uses `outwardLead`; automatic routing uses `router.ts:leadPoint`). */
+const portLead = (point: XY, side: PortSide, margin: number): XY => {
   if (side === 'north') return { x: point.x, y: point.y - margin };
   if (side === 'south') return { x: point.x, y: point.y + margin };
   return { x: point.x + (side === 'input' || side === 'west' ? -margin : margin), y: point.y };
-};
-const followsFace = (from: XY, to: XY, side: PortSide) => {
-  const outward = leadPoint(from, side, 1);
-  return axis(side) === 'H' ? from.y === to.y && (to.x - from.x) * (outward.x - from.x) > 0
-    : from.x === to.x && (to.y - from.y) * (outward.y - from.y) > 0;
 };
 const snapValue = (value: number, gridSize?: number) => gridSize && gridSize > 0 ? Math.round(value / gridSize) * gridSize : value;
 export const addOrthogonal = (points: XY[], target: XY) => {
@@ -197,7 +193,6 @@ export const simplifyOrthogonalPoints = (input: XY[]): XY[] => {
 
 export const isOrthogonalPath = (points: XY[]) => points.every(point => Number.isFinite(point.x) && Number.isFinite(point.y)) && points.slice(1).every((point, i) => point.x === points[i].x || point.y === points[i].y);
 export const pointsToSvgPath = (input: XY[]) => simplifyOrthogonalPoints(input).map((point, i, points) => i ? (point.x === points[i - 1].x ? `V${point.y}` : `H${point.x}`) : `M${point.x},${point.y}`).join(' ');
-export const pointsToHV = pointsToSvgPath;
 
 /** Presentation only: routing, waypoints, and crossing reports remain orthogonal. */
 export const pointsToRoundedSvgPath = (input: XY[]) => {
@@ -275,8 +270,6 @@ export const cableLabelAnchor = (input: XY[]): { point: XY; horizontal: boolean 
 };
 
 const routeCost = (sourceLead: XY, targetLead: XY, laneY: number) => Math.abs(sourceLead.y - laneY) + Math.abs(sourceLead.x - targetLead.x) + Math.abs(targetLead.y - laneY);
-const pathLength = (points: XY[]) => points.slice(1).reduce((sum, point, i) => sum + Math.abs(point.x - points[i].x) + Math.abs(point.y - points[i].y), 0);
-const bendCount = (points: XY[]) => points.slice(1, -1).filter((point, i) => (points[i].x === point.x) !== (point.x === points[i + 2].x)).length;
 
 /** Deterministic ConnectCAD-style schematic routing. It intentionally does not inspect unrelated devices. */
 export const routeOrthogonalConnection = (rawSource: XY, rawTarget: XY, options: OrthogonalRouteOptions = {}): XY[] => {
@@ -285,7 +278,7 @@ export const routeOrthogonalConnection = (rawSource: XY, rawTarget: XY, options:
   const sourceSide = options.sourceSide ?? 'output', targetSide = options.targetSide ?? 'input';
   const margin = Math.max(0, finite(options.portMargin ?? PORT_MARGIN));
   const laneOffset = finite(options.laneOffset ?? 0);
-  const sourceLead = leadPoint(source, sourceSide, margin), targetLead = leadPoint(target, targetSide, margin);
+  const sourceLead = portLead(source, sourceSide, margin), targetLead = portLead(target, targetSide, margin);
   if (axis(sourceSide) === 'H') sourceLead.x = snapValue(sourceLead.x, options.gridSize);
   else sourceLead.y = snapValue(sourceLead.y, options.gridSize);
   if (axis(targetSide) === 'H') targetLead.x = snapValue(targetLead.x, options.gridSize);
@@ -339,7 +332,6 @@ export const createRoutingStats = (): RoutingStats => ({ searches: 0, expandedSt
 
 export type OrthogonalSegment = { a: XY; b: XY };
 export type SegmentRelation = 'none' | 'touch' | 'crossing' | 'overlap' | 'too-close';
-type CableSegment = OrthogonalSegment & { edge: EdgeRouteInput; index: number };
 
 const orderedInterval = (a: number, b: number): [number, number] => a <= b ? [a, b] : [b, a];
 const inClosedInterval = (value: number, a: number, b: number) => value >= Math.min(a, b) && value <= Math.max(a, b);
@@ -376,17 +368,19 @@ export const segmentRelation = (first: OrthogonalSegment, second: OrthogonalSegm
   return overlap > 0 && distance < spacing || overlap > -cornerSpacing && distance < cornerSpacing ? 'too-close' : 'none';
 };
 
-const segmentHitsRect = ({ a, b }: OrthogonalSegment, rect: Rect) => a.x === b.x
-  ? a.x > rect.x && a.x < rect.x + rect.w && Math.max(a.y, b.y) > rect.y && Math.min(a.y, b.y) < rect.y + rect.h
-  : a.y > rect.y && a.y < rect.y + rect.h && Math.max(a.x, b.x) > rect.x && Math.min(a.x, b.x) < rect.x + rect.w;
+const segmentHitsRectCoords = (ax: number, ay: number, bx: number, by: number, rect: Rect) => ax === bx
+  ? ax > rect.x && ax < rect.x + rect.w && Math.max(ay, by) > rect.y && Math.min(ay, by) < rect.y + rect.h
+  : ay > rect.y && ay < rect.y + rect.h && Math.max(ax, bx) > rect.x && Math.min(ax, bx) < rect.x + rect.w;
+const segmentHitsRect = ({ a, b }: OrthogonalSegment, rect: Rect) => segmentHitsRectCoords(a.x, a.y, b.x, b.y, rect);
 export const orthogonalPathHitsRect = (points: XY[], rect: Rect) => points.slice(1).some((point, i) => segmentHitsRect({ a: points[i], b: point }, rect));
 const OCCUPANCY_BUCKET = ROUTING_PITCH * 8;
+const rectBucketKey = (x: number, y: number) => (x + 1_000_000) * 2_000_001 + (y + 1_000_000);
 
 class RectIndex {
-  private readonly buckets = new Map<string, Rect[]>();
+  private readonly buckets = new Map<number, Rect[]>();
   constructor(rects: Rect[]) {
     for (const rect of rects) for (let x = Math.floor(rect.x / OCCUPANCY_BUCKET); x <= Math.floor((rect.x + rect.w) / OCCUPANCY_BUCKET); x++) for (let y = Math.floor(rect.y / OCCUPANCY_BUCKET); y <= Math.floor((rect.y + rect.h) / OCCUPANCY_BUCKET); y++) {
-      const key = `${x},${y}`, bucket = this.buckets.get(key) ?? [];
+      const key = rectBucketKey(x, y), bucket = this.buckets.get(key) ?? [];
       bucket.push(rect);
       this.buckets.set(key, bucket);
     }
@@ -395,12 +389,33 @@ class RectIndex {
     if (!this.buckets.size) return [];
     const found = new Set<Rect>();
     for (let x = Math.floor(Math.min(segment.a.x, segment.b.x) / OCCUPANCY_BUCKET); x <= Math.floor(Math.max(segment.a.x, segment.b.x) / OCCUPANCY_BUCKET); x++) for (let y = Math.floor(Math.min(segment.a.y, segment.b.y) / OCCUPANCY_BUCKET); y <= Math.floor(Math.max(segment.a.y, segment.b.y) / OCCUPANCY_BUCKET); y++) {
-      for (const rect of this.buckets.get(`${x},${y}`) ?? []) found.add(rect);
+      for (const rect of this.buckets.get(rectBucketKey(x, y)) ?? []) found.add(rect);
     }
     return [...found];
   }
   hits(segment: OrthogonalSegment) {
-    return this.nearby(segment).some(rect => segmentHitsRect(segment, rect));
+    return this.hitsCoords(segment.a.x, segment.a.y, segment.b.x, segment.b.y);
+  }
+  hitsCoords(ax: number, ay: number, bx: number, by: number) {
+    if (!this.buckets.size) return false;
+    const x0 = Math.floor(Math.min(ax, bx) / OCCUPANCY_BUCKET), x1 = Math.floor(Math.max(ax, bx) / OCCUPANCY_BUCKET);
+    const y0 = Math.floor(Math.min(ay, by) / OCCUPANCY_BUCKET), y1 = Math.floor(Math.max(ay, by) / OCCUPANCY_BUCKET);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const bucket = this.buckets.get(rectBucketKey(x, y));
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) if (segmentHitsRectCoords(ax, ay, bx, by, bucket[i])) return true;
+    }
+    return false;
+  }
+  hitsPoint(px: number, py: number) {
+    if (!this.buckets.size) return false;
+    const bucket = this.buckets.get(rectBucketKey(Math.floor(px / OCCUPANCY_BUCKET), Math.floor(py / OCCUPANCY_BUCKET)));
+    if (!bucket) return false;
+    for (let i = 0; i < bucket.length; i++) {
+      const r = bucket[i];
+      if (px > r.x && px < r.x + r.w && py > r.y && py < r.y + r.h) return true;
+    }
+    return false;
   }
 }
 
@@ -450,7 +465,7 @@ export const routeEdgesInScene = (edges: EdgeRouteInput[], scene: RoutingScene, 
   stats: options.stats,
 });
 
-/** Deterministic orthogonal A* with adaptive dense/sparse tracks and rip-up/reroute passes. */
+/** Two-phase orthogonal channel-lattice router (Phase 1 A* + negotiated congestion, Phase 2 nudging). */
 export const routeEdges = (edges: EdgeRouteInput[], nodes: Node[], options: RouteEdgesOptions = {}): RoutedEdge[] => {
   const scene = createRoutingScene(nodes, options.obstacleClearance);
   return routeEdgesInScene(edges, scene, options);

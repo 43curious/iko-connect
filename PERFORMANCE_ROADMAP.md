@@ -1,30 +1,29 @@
 # Routing performance roadmap
 
-Collision-aware routing runs in a persistent Web Worker. Routing uses world-space geometry, is deferred while dragging, and ignores pan/zoom changes. Collision-free straight and Manhattan-optimal L/Z candidates bypass A*. Congested routes use deterministic A* on dense or sparse rectilinear tracks.
+Collision-aware routing runs in a persistent Web Worker. Routing uses world-space geometry, is deferred while dragging, and ignores pan/zoom changes. Automatic routing uses the two-phase orthogonal channel-lattice router in `src/components/canvas/router.ts`:
+
+- **Phase 1 (Topology)**: Lazy A* over the scene's channel lattice (channel midlines between obstacle boundaries plus each cable's own connector leads, pins, and detour lines), minimizing length plus bend penalty with bundle-leader corridor preference, PathFinder-style negotiated congestion (measured locally per 32 px bucket with exact overlap weighting), and a deterministic perpendicular crossing-reduction pass.
+- **Phase 2 (Nudging)**: `walkOrder` (libavoid-style) track ordering with interval-packed lane assignment, signal-family spacing, obstacle-aware non-chaining clustering, and even-parity integer scaling for tight channels. Cables whose connector leads are buried inside another component fall back to a flagged orthogonal route (`blocked: true`) instead of being hidden.
 
 ## Implemented safeguards and infrastructure
 
-1. Exact golden fixtures for dense obstacles, shared terminals, manual waypoints, crossings, and unroutable results.
+1. Exact golden fixtures for dense obstacles, shared terminals, manual waypoints, crossings, and blocked fallback routes.
 2. Independent routing invariant validation covering components, horizontal and vertical lane spacing, overlaps, crossing turns, endpoints, directions, waypoints, and crossing reports.
 3. Worker and main-thread telemetry for queueing, coalescing, scene construction, routing, round-trip latency, and stale results.
 4. Persistent Worker reuse with monotonic request IDs and stale-result rejection.
 5. Trailing request coalescing with at most one active and one latest pending request.
-6. Worker-side obstacle-scene caching keyed by effective component geometry and clearance.
+6. Worker-side obstacle-scene caching keyed by effective component geometry and clearance, plus cached channel lines and numeric-key `RectIndex` hit queries.
 7. Development-only final route validation, removed from production bundles.
-8. Per-request search counters (searches, expanded states, queue peak, collision queries, straight/L/Z fast paths, sparse searches, dense fallback attempts, and time by envelope, edge, pass, and crossing mode). Run `npm run benchmark:routing` to compare fresh and reused scenes. Golden fixtures and routing invariants must still pass.
-9. Progressive local, 2000px-neighbourhood, and whole-scene envelopes, with padding calculated from local obstacles and occupancy. Collision queries always inspect the full scene.
-10. Sparse rectilinear A* above 16,384 estimated grid cells, using terminal coordinates, obstacle boundaries and cable-clearance tracks. Failed legs retry dense A* only for envelopes up to 65,536 cells, avoiding unbounded dense searches on large diagrams.
-11. Connector-direction guards, crossing clearance inside sparse arcs, minimum straight runs between bends, and final self-collision checks. Manual waypoints and shared-terminal golden routes are preserved.
-12. Atomic bundle-first planning for categorized horizontal corridors: staggered trunk banks, coordinated upper/lower detours, nested return rails, and normal clearance checks for every member. Independent shortcuts do not split a successfully planned bundle; blocked skeletons fall back to A*.
-13. Gently rounded display elbows retain orthogonal routing data. Fit includes the rendered cable bounds and refits after auto-align's Worker response, preventing outer rails from being clipped.
+8. Per-request search counters (`searches`, `expandedStates`, and per-edge `edgeMs`). Run `npm run benchmark:routing` to compare fresh and reused scenes. Golden fixtures and routing invariants must still pass.
+9. Channel-lattice A* with admissible direction- and `goalDir`-aware heuristic, per-cell obstacle memoization, and typed-array state tables for lattices up to 262,144 states (with Map/Set fallback for larger lattices).
+10. Bundle-leader corridor preference (rerouting leaders before members during congestion passes) and fan-out net sharing so cables from the same connector share one trunk.
+11. Gently rounded display elbows with horizontal crossing hops retain orthogonal routing data. Fit includes the rendered cable bounds and refits after auto-align's Worker response, preventing outer rails from being clipped.
 
 ## Measured result
 
-An alternating three-sample comparison on the representative 18-component, six-cable scene reduced the median from 1,641ms to 75ms (about 22x faster). Expanded states fell from 1,383,877 to 54,337; obstacle queries fell from 4,989,012 to 39,444. Both versions routed every cable, reported eight crossings, and produced a total Manhattan length of 7,888px. These are local benchmark results, not a production SLA.
+The current two-phase channel-lattice router routes the representative 18-component, six-cable scene in ~1 ms (reused scene: `[1, 1, 1]` ms; ~1,022 expanded states across 9 leg searches), down from 1,641 ms / 1,383,877 expanded states on the original grid router. Dense 1,000 cross-row cable stress tests complete in under 1 s with zero `lane-spacing` violations. These are local benchmark observations, not a production SLA.
 
-The collision cache remains capped at 20,000 entries. Earlier experiments with larger caches or continued reads after saturation did not improve runtime; reducing the search graph is the optimization, not increasing cache memory.
-
-Regression checks cover remote-component independence, L/Z shortcuts on all connector faces, detours beyond 2000px, off-grid waypoints, wider lane spacing, sparse crossings, deterministic congested scenes, and the original exact golden fixtures.
+Regression checks cover remote-component independence, all connector faces, long detours beyond 2000 px, off-grid waypoints, wider lane spacing, flush 24 px device gaps, perpendicular crossing avoidance, local corridor capacity, deterministic congested scenes, and the exact golden fixtures.
 
 ## Auto-align performance
 
@@ -188,14 +187,12 @@ not an SLA or a physical-device result.
 
 ## Higher-risk ideas intentionally deferred
 
-- Affected-route rerouting with fixed occupancy.
-- Numeric or typed-array A* rewrites.
-- Numeric occupancy indexes.
+- Affected-route incremental rerouting with fixed occupancy.
 - Parallel routing-order passes.
 - WASM rewrites.
 
-These should only be reconsidered after profiling and must remain byte-for-byte compatible with the golden fixtures unless a route-quality change is explicitly approved. Sparse-track refinement is also deferred for unusual geometry requiring a dense envelope larger than 65,536 cells.
+These should only be reconsidered after profiling and must remain compatible with the golden fixtures and routing invariants unless a route-quality change is explicitly approved.
 
 ## Quality constraints
 
-Any future optimization must preserve obstacle clearance, horizontal and vertical lane spacing, endpoint direction, manual waypoints, deterministic output, strict crossing behavior, and explicit unroutable results.
+Any future optimization must preserve obstacle clearance, horizontal and vertical lane spacing, endpoint direction, manual waypoints, deterministic output, strict crossing behavior, and explicit flagged fallback routes (`blocked: true`) when a connector lead is buried.

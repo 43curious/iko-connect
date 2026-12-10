@@ -15,11 +15,17 @@ export type DrawnRoute = { path: string; points: XY[]; blocked?: boolean; hops?:
 const LOCAL_ROUTE_LIMIT = 32;
 const ROUTE_OPTIONS = { portMargin: PORT_MARGIN, laneSpacing: CABLE_LANE_SPACING, obstacleClearance: HALF_GRID };
 const samePoint = (a: XY, b: XY) => a.x === b.x && a.y === b.y;
+const sameWaypoints = (a?: XY[], b?: XY[]) => {
+  const lenA = a?.length ?? 0, lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i++) if (!samePoint(a![i], b![i])) return false;
+  return true;
+};
 const sameRouteInput = (a: EdgeRouteInput | undefined, b: EdgeRouteInput) => !!a
   && a.sourceNodeId === b.sourceNodeId && a.targetNodeId === b.targetNodeId
   && samePoint(a.source, b.source) && samePoint(a.target, b.target)
   && a.sourceSide === b.sourceSide && a.targetSide === b.targetSide && a.category === b.category
-  && JSON.stringify(a.waypoints ?? []) === JSON.stringify(b.waypoints ?? []);
+  && sameWaypoints(a.waypoints, b.waypoints);
 
 /** Crossings drawn as hops on this cable's horizontal runs, ignoring cables that are being moved. */
 const cableHops = (route: RoutedEdge, moving: ReadonlySet<string>) => {

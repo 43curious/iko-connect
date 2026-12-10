@@ -122,7 +122,7 @@ class Heap {
   }
 }
 
-type SceneLines = { xLines: number[]; yLines: number[]; xBounds: number[]; yBounds: number[] };
+type SceneLines = { xLines: number[]; yLines: number[]; xBounds: number[]; yBounds: number[]; sharedX: Set<number>; sharedY: Set<number> };
 type Scene = RoutingScene & SceneLines;
 const sceneLines = new WeakMap<RoutingScene, SceneLines>();
 const sortedUnique = (values: number[]) => [...new Set(values)].sort((a, b) => a - b);
@@ -132,7 +132,8 @@ const linesFor = (scene: RoutingScene, pitch: number): Scene => {
     const ring = 24;
     const xBounds = sortedUnique(scene.obstacleRects.flatMap(r => [r.x, r.x + r.w]));
     const yBounds = sortedUnique(scene.obstacleRects.flatMap(r => [r.y, r.y + r.h]));
-    lines = { xLines: channelLines(xBounds, ring, pitch), yLines: channelLines(yBounds, ring, pitch), xBounds, yBounds };
+    const xLines = channelLines(xBounds, ring, pitch), yLines = channelLines(yBounds, ring, pitch);
+    lines = { xLines, yLines, xBounds, yBounds, sharedX: new Set(xLines), sharedY: new Set(yLines) };
     sceneLines.set(scene, lines);
   }
   return { ...scene, ...lines };
@@ -359,20 +360,35 @@ const searchLeg = (start: XY, startDir: Dir | null, goal: XY, goalDir: Dir | nul
   const sx = xIndex.get(start.x), sy = yIndex.get(start.y), gx = xIndex.get(goal.x), gy = yIndex.get(goal.y);
   if (sx === undefined || sy === undefined || gx === undefined || gy === undefined) return;
   if (options.stats) options.stats.searches++;
-  const nx = xs.length, B = options.bendPenalty;
+  const nx = xs.length, ny = ys.length, B = options.bendPenalty;
   // Tie-breaker: prefer shared channel lines over this cable's own anchor
   // lines, so parallel cables bend in the same channel and form bundles.
   // Only runs across the connector faces count: vertical runs for side
   // connectors, horizontal runs for top/bottom connectors.
-  const sharedX = new Set(scene.xLines), sharedY = new Set(scene.yLines);
+  const { sharedX, sharedY } = scene;
   // A cable may always run along its own connector rows/columns.
-  const anchorX = new Set([start.x, goal.x]), anchorY = new Set([start.y, goal.y]);
+  const startX = start.x, startY = start.y, goalX = goal.x, goalY = goal.y;
   const key = (ix: number, iy: number, d: number) => ((iy * nx + ix) << 2) | d;
-  const best = new Map<number, number>();
-  const parent = new Map<number, number>();
+  const stateCount = nx * ny * 4;
+  const flat = stateCount <= 262_144;
+  const bestArr = flat ? new Float64Array(stateCount).fill(Infinity) : undefined;
+  const parentArr = flat ? new Int32Array(stateCount).fill(-1) : undefined;
+  const closedArr = flat ? new Uint8Array(stateCount) : undefined;
+  const bestMap = flat ? undefined : new Map<number, number>();
+  const parentMap = flat ? undefined : new Map<number, number>();
+  const closedMap = flat ? undefined : new Set<number>();
+  const getBest = (k: number) => bestArr ? bestArr[k] : (bestMap!.get(k) ?? Infinity);
+  const setBest = (k: number, v: number) => { if (bestArr) bestArr[k] = v; else bestMap!.set(k, v); };
+  const getParent = (k: number) => {
+    if (parentArr) { const p = parentArr[k]; return p < 0 ? undefined : p; }
+    return parentMap!.get(k);
+  };
+  const setParent = (k: number, p: number) => { if (parentArr) parentArr[k] = p; else parentMap!.set(k, p); };
+  const isClosed = (k: number) => closedArr ? closedArr[k] !== 0 : closedMap!.has(k);
+  const markClosed = (k: number) => { if (closedArr) closedArr[k] = 1; else closedMap!.add(k); };
   const heap = new Heap();
   const heuristic = (ix: number, iy: number, d: Dir) => {
-    const dx = goal.x - xs[ix], dy = goal.y - ys[iy];
+    const dx = goalX - xs[ix], dy = goalY - ys[iy];
     let bends = 0;
     if (dx && dy) {
       const xDir: Dir = dx > 0 ? 0 : 2, yDir: Dir = dy > 0 ? 1 : 3;
@@ -390,47 +406,61 @@ const searchLeg = (start: XY, startDir: Dir | null, goal: XY, goalDir: Dir | nul
     }
     return Math.abs(dx) + Math.abs(dy) + B * bends;
   };
-  const free = (ix: number, iy: number) => !scene.obstacleIndex.nearby({ a: { x: xs[ix], y: ys[iy] }, b: { x: xs[ix], y: ys[iy] } }).some(r => insideRect({ x: xs[ix], y: ys[iy] }, r));
+  // Memoize point-in-obstacle checks per lattice cell (0 = unknown, 1 = free, -1 = blocked).
+  const freeCache = new Int8Array(nx * ny);
+  const free = (ix: number, iy: number) => {
+    const idx = iy * nx + ix;
+    const cached = freeCache[idx];
+    if (cached) return cached > 0;
+    const ok = !scene.obstacleIndex.hitsPoint(xs[ix], ys[iy]);
+    freeCache[idx] = ok ? 1 : -1;
+    return ok;
+  };
   const initialDirs: Dir[] = startDir === null ? [0, 1, 2, 3] : [startDir];
   for (const d of initialDirs) {
     const k = key(sx, sy, d);
-    best.set(k, 0);
+    setBest(k, 0);
     heap.push(k, heuristic(sx, sy, d));
   }
   let expansions = 0;
-  const closed = new Set<number>();
+  const segA: XY = { x: 0, y: 0 }, segB: XY = { x: 0, y: 0 };
   while (heap.size) {
     const current = heap.pop();
-    if (closed.has(current)) continue; // stale duplicate entry
-    closed.add(current);
+    if (isClosed(current)) continue; // stale duplicate entry
+    markClosed(current);
     const d = (current & 3) as Dir, cell = current >> 2, ix = cell % nx, iy = (cell - ix) / nx;
-    const g = best.get(current)!;
+    const g = getBest(current);
     if (ix === gx && iy === gy && (goalDir === null || d !== opposite(goalDir))) {
       const states: number[] = [current];
-      for (let k = parent.get(current); k !== undefined; k = parent.get(k)) states.push(k);
+      for (let k = getParent(current); k !== undefined; k = getParent(k)) states.push(k);
       const points = states.reverse().map(k => { const c = k >> 2, x = c % nx; return { x: xs[x], y: ys[(c - x) / nx] }; });
       if (options.stats) options.stats.expandedStates += expansions;
       return { points: simplify(points), arrival: d };
     }
     if (++expansions > options.maxExpansions) break;
-    for (const nd of [d, ((d + 1) % 4) as Dir, ((d + 3) % 4) as Dir]) {
+    const ax = xs[ix], ay = ys[iy];
+    for (let turn = 0; turn < 3; turn++) {
+      const nd = (turn === 0 ? d : turn === 1 ? (d + 1) & 3 : (d + 3) & 3) as Dir;
       const tx: number = ix + DX[nd], ty: number = iy + DY[nd];
-      if (tx < 0 || ty < 0 || tx >= nx || ty >= ys.length) continue;
-      const a = { x: xs[ix], y: ys[iy] }, b = { x: xs[tx], y: ys[ty] };
-      if (scene.obstacleIndex.hits({ a, b }) || !free(tx, ty)) continue;
-      const length = Math.abs(b.x - a.x) + Math.abs(b.y - a.y);
+      if (tx < 0 || ty < 0 || tx >= nx || ty >= ny) continue;
+      const bx = xs[tx], by = ys[ty];
+      if (scene.obstacleIndex.hitsCoords(ax, ay, bx, by) || !free(tx, ty)) continue;
+      const length = Math.abs(bx - ax) + Math.abs(by - ay);
       const horizontalStep = nd === 0 || nd === 2;
-      const shared = horizontalStep ? sharedY.has(a.y) : sharedX.has(a.x);
+      const shared = horizontalStep ? sharedY.has(ay) : sharedX.has(ax);
       const own = !shared && (horizontalStep ? !context.sideFaces : context.sideFaces);
       let cost = g + length + (own ? length * OWN_LINE_COST : 0) + (nd === d ? 0 : B);
       // Bundle members pay to leave the corridor their leader chose.
-      if (context.corridor && shared && !(horizontalStep ? anchorY.has(a.y) : anchorX.has(a.x))
-        && !context.corridor.has(horizontalStep ? `h${a.y}` : `v${a.x}`)) cost += length * BUNDLE_COST;
-      if (context.congestion) cost += context.congestion.cost(a, b, context.net);
+      if (context.corridor && shared && !(horizontalStep ? (ay === startY || ay === goalY) : (ax === startX || ax === goalX))
+        && !context.corridor.has(horizontalStep ? `h${ay}` : `v${ax}`)) cost += length * BUNDLE_COST;
+      if (context.congestion) {
+        segA.x = ax; segA.y = ay; segB.x = bx; segB.y = by;
+        cost += context.congestion.cost(segA, segB, context.net);
+      }
       if (tx === gx && ty === gy && goalDir !== null && nd !== goalDir && nd !== opposite(goalDir)) cost += B;
       const k = key(tx, ty, nd);
-      if (closed.has(k) || cost >= (best.get(k) ?? Infinity)) continue;
-      best.set(k, cost); parent.set(k, current);
+      if (isClosed(k) || cost >= getBest(k)) continue;
+      setBest(k, cost); setParent(k, current);
       heap.push(k, cost + heuristic(tx, ty, nd));
     }
   }
