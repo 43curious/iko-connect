@@ -141,36 +141,62 @@ const linesFor = (scene: RoutingScene, pitch: number): Scene => {
 // ------------------------------------------------------------ congestion --
 
 const BUCKET = 32;
+const STRIP = 64;
 /** Cost per pixel and per cable above a channel's lane capacity. */
 const OVERFLOW_COST = 0.5;
 const HISTORY_STEP = 0.25;
 /** Cost per pixel for sharing a line with another cable's fixed connector run. */
 const EXCLUSIVE_COST = 4;
+/** Soft cost per perpendicular cable crossed, breaking ties away from dense bundles. */
+const CROSSING_COST = 24;
 type Usage = { capacity: number; nets: Map<string, number>; fixed: Map<string, number> };
+type SegEntry = { line: number; lo: number; hi: number; net: string; count: number };
 
 /**
- * Lane usage per channel line in 32px buckets. Channel capacity is the width
- * of the free cell a line runs through divided by the lane pitch. Routing
- * charges for buckets that would exceed capacity (PathFinder-style
- * negotiated congestion), so dense diagrams spread over parallel channels
- * instead of piling every cable into the shortest one.
+ * Lane usage per channel line in 32px buckets, plus perpendicular segment
+ * strips for crossing awareness. Channel capacity is measured locally from
+ * obstacles overlapping each bucket's span divided by the lane pitch. Routing
+ * charges for buckets that would exceed capacity (PathFinder-style negotiated
+ * congestion) and adds a soft penalty for perpendicular crossings.
  */
 class Congestion {
   private readonly usage = new Map<number, Usage>();
   private readonly history = new Map<number, number>();
   private readonly capacities = new Map<number, number>();
-  constructor(private readonly scene: Scene, private readonly lane: number) {}
+  private readonly vObstacleStrips = new Map<number, Rect[]>();
+  private readonly hObstacleStrips = new Map<number, Rect[]>();
+  private readonly hSegs = new Map<number, SegEntry[]>();
+  private readonly vSegs = new Map<number, SegEntry[]>();
+  private readonly segIndex = new Map<string, { list: SegEntry[]; entry: SegEntry }>();
+  crossingWeight = 0;
+  constructor(private readonly scene: Scene, private readonly lane: number) {
+    for (const rect of scene.obstacleRects) {
+      for (let s = Math.floor(rect.y / STRIP), last = Math.floor((rect.y + rect.h) / STRIP); s <= last; s++) {
+        (this.vObstacleStrips.get(s) ?? this.vObstacleStrips.set(s, []).get(s)!).push(rect);
+      }
+      for (let s = Math.floor(rect.x / STRIP), last = Math.floor((rect.x + rect.w) / STRIP); s <= last; s++) {
+        (this.hObstacleStrips.get(s) ?? this.hObstacleStrips.set(s, []).get(s)!).push(rect);
+      }
+    }
+  }
 
-  private capacity(vertical: boolean, line: number) {
-    const cacheKey = Math.round(line * 2) * 2 + (vertical ? 1 : 0);
-    let capacity = this.capacities.get(cacheKey);
+  private capacity(key: number, vertical: boolean, line: number, bucket: number) {
+    let capacity = this.capacities.get(key);
     if (capacity === undefined) {
-      const bounds = vertical ? this.scene.xBounds : this.scene.yBounds;
-      let lo = 0, hi = bounds.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (bounds[mid] <= line) lo = mid + 1; else hi = mid; }
-      const width = lo === 0 || lo === bounds.length ? Infinity : bounds[lo] - bounds[lo - 1];
+      const spanLo = bucket * BUCKET, spanHi = spanLo + BUCKET;
+      const strips = vertical ? this.vObstacleStrips : this.hObstacleStrips;
+      let min = -Infinity, max = Infinity;
+      const strip = Math.floor(spanLo / STRIP);
+      for (const rect of strips.get(strip) ?? []) {
+        const [start, end, near, far] = vertical ? [rect.y, rect.y + rect.h, rect.x, rect.x + rect.w] : [rect.x, rect.x + rect.w, rect.y, rect.y + rect.h];
+        if (end <= spanLo || start >= spanHi) continue;
+        if (far <= line) min = Math.max(min, far);
+        else if (near >= line) max = Math.min(max, near);
+        else { min = line; max = line; break; }
+      }
+      const width = max - min;
       capacity = Math.max(1, Math.floor(width / this.lane) - 1);
-      this.capacities.set(cacheKey, capacity);
+      this.capacities.set(key, capacity);
     }
     return capacity;
   }
@@ -179,11 +205,41 @@ class Congestion {
     return ((Math.round(line * 2) + 4_000_000) * 400_000 + bucket + 200_000) * 2 + (vertical ? 1 : 0);
   }
 
-  private forEachBucket(a: XY, b: XY, visit: (key: number, vertical: boolean, line: number) => void) {
+  private forEachBucket(a: XY, b: XY, visit: (key: number, vertical: boolean, line: number, bucket: number, overlap: number) => void) {
     const vertical = a.x === b.x, line = vertical ? a.x : a.y;
     const lo = vertical ? Math.min(a.y, b.y) : Math.min(a.x, b.x), hi = vertical ? Math.max(a.y, b.y) : Math.max(a.x, b.x);
     if (hi <= lo) return;
-    for (let bucket = Math.floor(lo / BUCKET), last = Math.floor((hi - 1) / BUCKET); bucket <= last; bucket++) visit(Congestion.key(vertical, line, bucket), vertical, line);
+    for (let bucket = Math.floor(lo / BUCKET), last = Math.floor((hi - 1) / BUCKET); bucket <= last; bucket++) {
+      const start = bucket * BUCKET;
+      const overlap = Math.min(hi, start + BUCKET) - Math.max(lo, start);
+      visit(Congestion.key(vertical, line, bucket), vertical, line, bucket, overlap);
+    }
+  }
+
+  private updateSeg(a: XY, b: XY, net: string, sign: 1 | -1) {
+    const vertical = a.x === b.x, line = vertical ? a.x : a.y;
+    const lo = vertical ? Math.min(a.y, b.y) : Math.min(a.x, b.x), hi = vertical ? Math.max(a.y, b.y) : Math.max(a.x, b.x);
+    if (hi <= lo) return;
+    const segKey = `${vertical ? 1 : 0}\u0000${net}\u0000${line},${lo},${hi}`;
+    const existing = this.segIndex.get(segKey);
+    if (existing) {
+      existing.entry.count += sign;
+      if (existing.entry.count <= 0) {
+        const idx = existing.list.indexOf(existing.entry);
+        if (idx >= 0) {
+          const last = existing.list.pop()!;
+          if (idx < existing.list.length) existing.list[idx] = last;
+        }
+        this.segIndex.delete(segKey);
+      }
+    } else if (sign > 0) {
+      const strips = vertical ? this.vSegs : this.hSegs;
+      const strip = Math.floor(line / STRIP);
+      const list = strips.get(strip) ?? strips.set(strip, []).get(strip)!;
+      const entry: SegEntry = { line, lo, hi, net, count: 1 };
+      list.push(entry);
+      this.segIndex.set(segKey, { list, entry });
+    }
   }
 
   /** Add or remove a route. Its first and last runs end on connectors and can never be nudged aside. */
@@ -194,9 +250,10 @@ class Congestion {
     };
     for (let i = 0; i < points.length - 1; i++) {
       const terminal = i === 0 || i === points.length - 2;
-      this.forEachBucket(points[i], points[i + 1], (key, vertical, line) => {
+      this.updateSeg(points[i], points[i + 1], net, sign);
+      this.forEachBucket(points[i], points[i + 1], (key, vertical, line, bucket) => {
         let entry = this.usage.get(key);
-        if (!entry) { if (sign < 0) return; entry = { capacity: this.capacity(vertical, line), nets: new Map(), fixed: new Map() }; this.usage.set(key, entry); }
+        if (!entry) { if (sign < 0) return; entry = { capacity: this.capacity(key, vertical, line, bucket), nets: new Map(), fixed: new Map() }; this.usage.set(key, entry); }
         bump(entry.nets);
         if (terminal) bump(entry.fixed);
       });
@@ -207,16 +264,54 @@ class Congestion {
     return Math.max(0, entry.nets.size - entry.capacity) + (entry.fixed.size && entry.nets.size > 1 ? entry.nets.size - 1 : 0);
   }
 
+  segmentCrossings(a: XY, b: XY, net: string) {
+    const vertical = a.x === b.x, line = vertical ? a.x : a.y;
+    const lo = vertical ? Math.min(a.y, b.y) : Math.min(a.x, b.x), hi = vertical ? Math.max(a.y, b.y) : Math.max(a.x, b.x);
+    if (hi <= lo) return 0;
+    const perp = vertical ? this.hSegs : this.vSegs;
+    let count = 0;
+    for (let s = Math.floor(lo / STRIP), last = Math.floor(hi / STRIP); s <= last; s++) {
+      const list = perp.get(s);
+      if (!list) continue;
+      for (let i = 0; i < list.length; i++) {
+        const seg = list[i];
+        if (seg.net !== net && seg.line > lo && seg.line < hi && line > seg.lo && line < seg.hi) count++;
+      }
+    }
+    return count;
+  }
+
+  routeCrossings(points: XY[], net: string) {
+    let total = 0;
+    for (let i = 0; i < points.length - 1; i++) total += this.segmentCrossings(points[i], points[i + 1], net);
+    return total;
+  }
+
+  sharedLength(points: XY[], net: string) {
+    let shared = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      this.forEachBucket(points[i], points[i + 1], (key, _vertical, _line, _bucket, overlap) => {
+        const entry = this.usage.get(key);
+        if (entry && entry.nets.size - (entry.nets.has(net) ? 1 : 0) > 0) shared += overlap;
+      });
+    }
+    return shared;
+  }
+
   cost(a: XY, b: XY, net: string) {
     let extra = 0;
-    this.forEachBucket(a, b, key => {
+    this.forEachBucket(a, b, (key, _vertical, _line, _bucket, overlap) => {
       const entry = this.usage.get(key), history = this.history.get(key) ?? 0;
       if (!entry && !history) return;
       const others = entry ? entry.nets.size - (entry.nets.has(net) ? 1 : 0) : 0;
       const over = entry ? Math.max(0, others + 1 - entry.capacity) : 0;
       const exclusive = entry ? entry.fixed.size - (entry.fixed.has(net) ? 1 : 0) : 0;
-      extra += BUCKET * (OVERFLOW_COST * over + EXCLUSIVE_COST * exclusive + history);
+      extra += overlap * (OVERFLOW_COST * over + EXCLUSIVE_COST * exclusive + history);
     });
+    if (this.crossingWeight) {
+      const crossings = this.segmentCrossings(a, b, net);
+      if (crossings) extra += crossings * this.crossingWeight;
+    }
     return extra;
   }
 
@@ -279,11 +374,19 @@ const searchLeg = (start: XY, startDir: Dir | null, goal: XY, goalDir: Dir | nul
   const heuristic = (ix: number, iy: number, d: Dir) => {
     const dx = goal.x - xs[ix], dy = goal.y - ys[iy];
     let bends = 0;
-    if (dx && dy) bends = 1;
-    else if (dx || dy) {
+    if (dx && dy) {
+      const xDir: Dir = dx > 0 ? 0 : 2, yDir: Dir = dy > 0 ? 1 : 3;
+      if (d !== xDir && d !== yDir) bends = 2;
+      else if (goalDir !== null && goalDir !== (d === xDir ? yDir : xDir)) bends = 2;
+      else bends = 1;
+    } else if (dx || dy) {
       // Collinear with the goal but heading elsewhere needs at least a bend.
       const along: Dir = dx > 0 ? 0 : dx < 0 ? 2 : dy > 0 ? 1 : 3;
-      if (along !== d) bends = along === opposite(d) ? 2 : 1;
+      if (along === d) bends = goalDir === null || goalDir === along ? 0 : goalDir === opposite(along) ? 2 : 1;
+      else if (along === opposite(d)) bends = 2;
+      else bends = goalDir === opposite(along) ? 2 : 1;
+    } else if (goalDir !== null && d === opposite(goalDir)) {
+      bends = 2;
     }
     return Math.abs(dx) + Math.abs(dy) + B * bends;
   };
@@ -324,7 +427,7 @@ const searchLeg = (start: XY, startDir: Dir | null, goal: XY, goalDir: Dir | nul
       if (context.corridor && shared && !(horizontalStep ? anchorY.has(a.y) : anchorX.has(a.x))
         && !context.corridor.has(horizontalStep ? `h${a.y}` : `v${a.x}`)) cost += length * BUNDLE_COST;
       if (context.congestion) cost += context.congestion.cost(a, b, context.net);
-      if (tx === gx && ty === gy && goalDir !== null && nd !== goalDir) cost += B;
+      if (tx === gx && ty === gy && goalDir !== null && nd !== goalDir && nd !== opposite(goalDir)) cost += B;
       const k = key(tx, ty, nd);
       if (closed.has(k) || cost >= (best.get(k) ?? Infinity)) continue;
       best.set(k, cost); parent.set(k, current);
@@ -364,7 +467,16 @@ const clearLead = (point: XY, side: PortSide, ownerId: string, scene: Scene, mar
   const preferred = leadPoint(point, side, margin, own);
   if (!blocked(preferred)) return preferred;
   const shortest = leadPoint(point, side, 0, own);
-  return blocked(shortest) ? preferred : shortest;
+  if (!blocked(shortest)) return shortest;
+  if (own) {
+    const d = faceDir(side);
+    const flush: XY = d === 0 ? { x: own.x + own.w, y: point.y }
+      : d === 2 ? { x: own.x, y: point.y }
+      : d === 1 ? { x: point.x, y: own.y + own.h }
+      : { x: point.x, y: own.y };
+    if (!samePoint(flush, point) && !blocked(flush)) return flush;
+  }
+  return preferred;
 };
 
 const routeTopology = (edge: EdgeRouteInput, scene: Scene, options: RouterOptions, congestion?: Congestion, corridor?: Set<string>): Topology => {
@@ -545,16 +657,29 @@ const orderTracks = (tracks: Track[], topologies: Topology[]) => {
   return ordered;
 };
 
-/** Runs that overlap along their length and lie closer than `distance` across it. */
-const clusterRuns = (runs: Run[], distance: number) => {
+/** Runs that overlap along their length and lie closer than `distance` across it, without straddling an obstacle. */
+const clusterRuns = (runs: Run[], distance: number, vertical: boolean, scene: Scene) => {
   const parent = runs.map((_, i) => i);
   const find = (i: number): number => parent[i] === i ? i : (parent[i] = find(parent[i]));
+  const blockedBetween = (a: Run, b: Run) => {
+    const low = Math.min(a.line, b.line), high = Math.max(a.line, b.line);
+    const lo = Math.max(a.lo, b.lo), hi = Math.min(a.hi, b.hi);
+    if (low >= high || lo >= hi) return false;
+    const query = vertical ? { a: { x: low, y: lo }, b: { x: high, y: hi } } : { a: { x: lo, y: low }, b: { x: hi, y: high } };
+    for (const rect of scene.obstacleIndex.nearby(query)) {
+      const [start, end, near, far] = vertical ? [rect.y, rect.y + rect.h, rect.x, rect.x + rect.w] : [rect.x, rect.x + rect.w, rect.y, rect.y + rect.h];
+      if (end > lo && start < hi && far > low && near < high) return true;
+    }
+    return false;
+  };
   const sorted = runs.map((run, i) => i).sort((a, b) => runs[a].line - runs[b].line);
   for (let i = 0; i < sorted.length; i++) {
     const a = runs[sorted[i]];
     for (let j = i + 1; j < sorted.length && runs[sorted[j]].line - a.line < distance; j++) {
       const b = runs[sorted[j]];
-      if (a.lo <= b.hi && b.lo <= a.hi && !(a.route === b.route && Math.abs(a.index - b.index) === 1)) parent[find(sorted[i])] = find(sorted[j]);
+      if (!(a.lo <= b.hi && b.lo <= a.hi && !(a.route === b.route && Math.abs(a.index - b.index) === 1))) continue;
+      if (blockedBetween(a, b)) continue;
+      parent[find(sorted[i])] = find(sorted[j]);
     }
   }
   const groups = new Map<number, Run[]>();
@@ -566,7 +691,7 @@ const nudge = (topologies: Topology[], scene: Scene, options: RouterOptions) => 
   const runs = topologies.flatMap((topology, i) => topology.blocked ? [] : runsOf(i, topology));
   const offsets = new Map<Run, number>();
   for (const vertical of [true, false]) {
-    const groups = clusterRuns(runs.filter(run => run.vertical === vertical), options.categorySpacing);
+    const groups = clusterRuns(runs.filter(run => run.vertical === vertical), options.categorySpacing, vertical, scene);
     for (const group of groups) {
       if (group.length < 2) continue;
       // Runs of the same net (fan-out from one connector) share one track.
@@ -592,29 +717,39 @@ const nudge = (topologies: Topology[], scene: Scene, options: RouterOptions) => 
         // Interval packing in the chosen order: a track sits just above every
         // earlier track it overlaps along the channel, so tracks that never
         // meet share a lane and the bank stays as narrow as the order allows.
-        const positions: number[] = [];
-        for (let i = 0; i < ordered.length; i++) {
-          let position = 0;
-          for (let j = 0; j < i; j++) {
-            const a = ordered[j], b = ordered[i];
-            if (a.lo > b.hi || b.lo > a.hi) continue;
-            const gap = a.lead.category !== b.lead.category ? options.categorySpacing : options.laneSpacing;
-            position = Math.max(position, positions[j] + gap);
+        const pack = (scale: number) => {
+          const packed: number[] = [];
+          for (let i = 0; i < ordered.length; i++) {
+            let position = 0;
+            for (let j = 0; j < i; j++) {
+              const a = ordered[j], b = ordered[i];
+              if (a.lo > b.hi || b.lo > a.hi) continue;
+              const rawGap = a.lead.category !== b.lead.category ? options.categorySpacing : options.laneSpacing;
+              const gap = scale < 1 ? Math.max(2, Math.floor((rawGap * scale) / 2) * 2) : rawGap;
+              position = Math.max(position, packed[j] + gap);
+            }
+            packed.push(position);
           }
-          positions.push(position);
-        }
-        const width = Math.max(...positions);
+          return packed;
+        };
+        let positions = pack(1);
+        let width = Math.max(...positions);
         let scale = 1;
         const room = max - min - 2 * options.laneSpacing;
-        if (Number.isFinite(room) && width > room) scale = Math.max(0.25, room / Math.max(1, width));
+        if (Number.isFinite(room) && width > room) {
+          scale = Math.max(0.25, room / Math.max(1, width));
+          positions = pack(scale);
+          width = Math.max(...positions);
+        }
         const fixedIndex = ordered.findIndex(track => track.fixed);
-        let base = fixedIndex >= 0 ? ordered[fixedIndex].line - positions[fixedIndex] * scale : (lowLine + highLine) / 2 - width * scale / 2;
+        let base = fixedIndex >= 0 ? ordered[fixedIndex].line - positions[fixedIndex] : (lowLine + highLine) / 2 - width / 2;
         if (fixedIndex < 0) {
-          const low = min + options.laneSpacing, high = max - options.laneSpacing - width * scale;
+          const low = min + options.laneSpacing, high = max - options.laneSpacing - width;
           if (low <= high) base = Math.min(Math.max(base, low), high);
         }
-        const fits = base >= min && base + width * scale <= max;
-        return { positions, scale, base, fits };
+        const baseInt = scale < 1 ? Math.round(base / 2) * 2 : Math.round(base);
+        const fits = baseInt >= min && baseInt + width <= max;
+        return { positions, base: baseInt, fits };
       };
       let ordered = orderTracks(tracks, topologies), placed = place(ordered);
       // Fixed tracks pin the bank; when that pushes free tracks into a
@@ -626,9 +761,9 @@ const nudge = (topologies: Topology[], scene: Scene, options: RouterOptions) => 
           if (attempt.fits) { ordered = candidate; placed = attempt; break; }
         }
       }
-      const { positions, scale, base } = placed;
+      const { positions, base } = placed;
       ordered.forEach((track, i) => {
-        const value = Math.round(base + positions[i] * scale);
+        const value = base + positions[i];
         if (!track.fixed) for (const run of track.runs) offsets.set(run, value);
       });
     }
@@ -766,17 +901,65 @@ export const routeCables = (edges: EdgeRouteInput[], routingScene: RoutingScene,
   // hold more cables than lanes, until nothing overflows or the budget ends.
   const congestion = new Congestion(scene, options.laneSpacing);
   for (const topology of topologies) if (!topology.blocked) congestion.update(topology.points, netOf(topology.edge), 1);
+  const sameLines = (a: Set<string> | undefined, b: Set<string> | undefined) => {
+    if (!a || !b || a.size !== b.size) return false;
+    for (const line of a) if (!b.has(line)) return false;
+    return true;
+  };
+  let negotiated = false;
   for (let iteration = 0; iteration < options.congestionIterations; iteration++) {
     const overflowed = congestion.overflowed();
     if (!overflowed.size) break;
-    topologies.forEach((topology, i) => {
-      if (topology.blocked || !congestion.touches(topology.points, overflowed)) return;
+    negotiated = true;
+    const movedBundles = new Set<string>();
+    const rerouteAt = (i: number) => {
+      const topology = topologies[i];
+      const key = bundleKey(topology.edge);
+      const mustFollow = !!(key && movedBundles.has(key));
+      if (topology.blocked || (!mustFollow && !congestion.touches(topology.points, overflowed))) return;
+      const previousCorridor = key && leaderSet.has(topology.edge) ? corridors.get(key) : undefined;
       const net = netOf(topology.edge);
       congestion.update(topology.points, net, -1);
       const rerouted = timed(topology.edge, congestion);
       topologies[i] = rerouted.blocked ? topology : rerouted;
       congestion.update(topologies[i].points, net, 1);
-    });
+      if (key && leaderSet.has(topology.edge) && !sameLines(previousCorridor, corridors.get(key))) movedBundles.add(key);
+    };
+    // Reroute bundle leaders before non-leaders so members see any updated corridor.
+    for (let i = 0; i < topologies.length; i++) if (leaderSet.has(topologies[i].edge)) rerouteAt(i);
+    for (let i = 0; i < topologies.length; i++) if (!leaderSet.has(topologies[i].edge)) rerouteAt(i);
+  }
+  // When no channel overflowed, run one crossing-reduction pass for cables
+  // that cross perpendicular runs, accepting a reroute only when it strictly
+  // reduces crossings without adding collinear sharing with other cables.
+  if ((!negotiated || topologies.length <= 200) && options.congestionIterations > 0) {
+    congestion.crossingWeight = CROSSING_COST;
+    const movedBundles = new Set<string>();
+    const reduceCrossingsAt = (i: number) => {
+      const topology = topologies[i];
+      const key = bundleKey(topology.edge);
+      const mustFollow = !!(key && movedBundles.has(key));
+      if (topology.blocked) return;
+      const net = netOf(topology.edge);
+      const before = congestion.routeCrossings(topology.points, net);
+      if (!before && !mustFollow) return;
+      const beforeShared = congestion.sharedLength(topology.points, net);
+      const previousCorridor = key && leaderSet.has(topology.edge) ? corridors.get(key) : undefined;
+      congestion.update(topology.points, net, -1);
+      const rerouted = timed(topology.edge, congestion);
+      const after = rerouted.blocked ? Infinity : congestion.routeCrossings(rerouted.points, net);
+      const afterShared = rerouted.blocked ? Infinity : congestion.sharedLength(rerouted.points, net);
+      if (!rerouted.blocked && afterShared <= beforeShared && (after < before || (mustFollow && after <= before))) {
+        topologies[i] = rerouted;
+        if (key && leaderSet.has(topology.edge) && !sameLines(previousCorridor, corridors.get(key))) movedBundles.add(key);
+      } else if (key && leaderSet.has(topology.edge) && previousCorridor) {
+        corridors.set(key, previousCorridor);
+      }
+      congestion.update(topologies[i].points, net, 1);
+    };
+    for (let i = 0; i < topologies.length; i++) if (leaderSet.has(topologies[i].edge)) reduceCrossingsAt(i);
+    for (let i = 0; i < topologies.length; i++) if (!leaderSet.has(topologies[i].edge)) reduceCrossingsAt(i);
+    congestion.crossingWeight = 0;
   }
   // Nudge twice: the first pass widens banks, which lengthens the runs that
   // lead into them; the second pass orders and spaces those longer runs.

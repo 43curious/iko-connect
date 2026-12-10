@@ -51,12 +51,13 @@ const feedbackScene = () => {
   return { nodes, edges, spaces: [{ name: 'Empty room', color: '#000' }, { name: 'Control', color: '#000' }, { name: 'Studio', color: '#000' }] };
 };
 const scenes = { hub: hubScene, layered: layeredScene, spaces: spacedScene, feedback: feedbackScene };
-// Compact rows, local category gaps, stable median ties, and connected-port ordering.
+// Compact rows, local category gaps, stable median ties, normalized barycenter
+// ordering, per-band corridors, and port-aligned vertical relaxation.
 const expected = {
   hub: '678c15da0be58022397b8d534aba023be5a93caa796e5c7fe70d561053c1f168',
-  layered: '8f1f0f697ed7dbbf5b26d8a6766ea3b4e19df6282e3859ce3c2930e0978ec968',
+  layered: '8c0a32280e02431d910e0d6bb8a18dcdbfcdc43493affc9914e14d0eb0b15184',
   spaces: '15689e1afc87a81f48a38a458ade512625006cb4c04ee3861240ceecc683d5a1',
-  feedback: 'b93908c66f799ceedecf2113ef42ade903c8b4088e86fa0db9feed7e1ec0b8af',
+  feedback: 'aab638efb5cf7c2759a4cc15b4d1ae6bcd670288b135dc379015837935d6516e',
 };
 const fingerprint = (nodes: Node[]) => createHash('sha256').update(JSON.stringify(nodes.map(node => [node.id, node.position]))).digest('hex');
 
@@ -112,6 +113,59 @@ describe('auto-align regression scenes', () => {
     const edges = [cable(console_, mixed, 0), cable(console_, mixed, 1), cable(wide, mixed, 2)];
     const aligned = new Map(alignNodesForCables([wide, console_, mixed], edges).map(node => [node.id, node]));
     expect(aligned.get('mixed')!.position.x).toBeGreaterThanOrEqual(right(aligned.get('wide-switch')!));
+  });
+
+  it('prevents cross-band vertical overlap when independent band columns overlap horizontally', () => {
+    const wide = wideSwitch();
+    const netTarget = { ...device('net-target', 1), ports: device('net-target', 1).ports.map(p => ({ ...p, signalType: 'ethernet' as const })) };
+    // Three-stage audio chain so audio rank 2 lands at X overlapping Ethernet rank 1 (pushed right by wideSwitch).
+    const a0 = device('a0', 2), a1 = device('a1', 3), a2 = device('a2', 4);
+    const nodes = [wide, netTarget, a0, a1, a2];
+    const edges = [cable(wide, netTarget), cable(a0, a1), cable(a1, a2)];
+    const aligned = alignNodesForCables(nodes, edges);
+    for (let i = 0; i < aligned.length; i++) for (const b of aligned.slice(i + 1)) {
+      const a = aligned[i];
+      expect(a.position.x >= b.position.x + nodeWidth(b) || b.position.x >= a.position.x + nodeWidth(a)
+        || a.position.y >= b.position.y + nodeHeight(b) + GRID * 2 || b.position.y >= a.position.y + nodeHeight(a) + GRID * 2).toBe(true);
+    }
+  });
+
+  it('sizes column corridors per signal band so a busy audio trunk does not widen video columns', () => {
+    const audioA = device('audio-a', 0, 12), audioB = device('audio-b', 1, 12);
+    const videoA = { ...device('video-a', 2, 1), ports: device('video-a', 2, 1).ports.map(p => ({ ...p, signalType: 'sdi' as const })) };
+    const videoB = { ...device('video-b', 3, 1), ports: device('video-b', 3, 1).ports.map(p => ({ ...p, signalType: 'sdi' as const })) };
+    const edges = [...Array.from({ length: 12 }, (_, p) => cable(audioA, audioB, p)), cable(videoA, videoB, 0)];
+    const aligned = new Map(alignNodesForCables([audioA, audioB, videoA, videoB], edges).map(n => [n.id, n]));
+    const audioGap = aligned.get('audio-b')!.position.x - right(aligned.get('audio-a')!);
+    const videoGap = aligned.get('video-b')!.position.x - right(aligned.get('video-a')!);
+    expect(audioGap).toBeGreaterThan(videoGap);
+    expect(videoGap).toBe(GRID * 3);
+  });
+
+  it('aligns fan-out targets directly across from spaced ports on a tall source', () => {
+    const mixer = device('mixer', 0, 16);
+    const targets = [0, 7, 15].map((p, i) => ({ ...device(`rx-${i}`, i + 1, 1), ports: [{ id: 'in', label: 'IN', side: 'input' as const, signalType: 'analog_audio' as const }] }));
+    const edges: Edge[] = [0, 7, 15].map((p, i) => ({ id: `e-${i}`, sourceNodeId: mixer.id, sourcePortId: `output-${p}`, targetNodeId: targets[i].id, targetPortId: 'in' }));
+    const aligned = alignNodesForCables([mixer, ...targets], edges);
+    const byId = new Map(aligned.map(n => [n.id, n]));
+    const placedMixer = byId.get(mixer.id)!;
+    [0, 7, 15].forEach((p, i) => {
+      const srcY = geometry.portPosition(placedMixer, `output-${p}`).y;
+      const dstY = geometry.portPosition(byId.get(`rx-${i}`)!, 'in').y;
+      expect(dstY).toBe(srcY);
+    });
+    // Must stay idempotent on repeated alignment.
+    expect(alignNodesForCables(aligned, edges)).toEqual(aligned);
+  });
+
+  it('places room exit devices feeding a downstream space in the rightmost column of their room', () => {
+    const a = { ...device('a', 0), space: 'Studio' }, b = { ...device('b', 1), space: 'Studio' };
+    const exit = { ...device('exit', 2), space: 'Studio' };
+    const remote = { ...device('remote', 3), space: 'Control' };
+    const edges = [cable(a, b), cable(exit, remote)];
+    const aligned = new Map(alignNodesForCables([a, b, exit, remote], edges, [{ name: 'Studio', color: '#000' }, { name: 'Control', color: '#000' }]).map(n => [n.id, n]));
+    expect(aligned.get('exit')!.position.x).toBe(aligned.get('b')!.position.x);
+    expect(aligned.get('exit')!.position.x).toBeGreaterThan(aligned.get('a')!.position.x);
   });
 
   it('does not let grid snapping reduce the gap below two snaps after an Ethernet switch', () => {

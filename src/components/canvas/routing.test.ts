@@ -399,4 +399,63 @@ describe('ConnectCAD orthogonal routing', () => {
       }
     }
   });
+
+  it('routes cleanly through a 24px gap between adjacent devices using a flush lead', () => {
+    const sourceNode: Node = {
+      id: 'tight-source', label: 'Source', category: 'Custom', headerColor: '#000', position: { x: 0, y: 0 },
+      ports: [{ id: 'out', label: 'Out', side: 'output', signalType: 'sdi' }],
+    };
+    const neighbor: Node = { id: 'tight-neighbor', label: 'Neighbor', category: 'Custom', headerColor: '#000', position: { x: 240, y: -24 }, ports: [] };
+    const targetNode: Node = {
+      id: 'tight-target', label: 'Target', category: 'Custom', headerColor: '#000', position: { x: 600, y: 0 },
+      ports: [{ id: 'in', label: 'In', side: 'input', signalType: 'sdi' }],
+    };
+    const edge = {
+      id: 'tight-gap', source: { x: 216, y: 24 }, target: { x: 600, y: 24 },
+      sourceNodeId: sourceNode.id, targetNodeId: targetNode.id, sourceSide: 'east' as const, targetSide: 'west' as const,
+    };
+    const routes = routeEdges([edge], [sourceNode, neighbor, targetNode]);
+    expect(routes[0].blocked).toBeUndefined();
+    expect(validateRoutingResult([edge], [sourceNode, neighbor, targetNode], routes)).toEqual([]);
+  });
+
+  it('prefers a zero-crossing detour over slicing through perpendicular cables', () => {
+    const blocker: Node = { id: 'mid-block', label: 'Mid', category: 'Custom', headerColor: '#000', position: { x: 200, y: 72 }, ports: [] };
+    const topDetourY = cableObstacleRect(blocker).y;
+    const edges = [
+      // Vertical cables blocking the lower corridor below `blocker`
+      ...[0, 1, 2].map(i => ({
+        id: `v-${i}`, source: { x: 240 + i * 24, y: 180 }, target: { x: 240 + i * 24, y: 400 },
+        sourceNodeId: `vs-${i}`, targetNodeId: `vt-${i}`, sourceSide: 'south' as const, targetSide: 'north' as const,
+      })),
+      // Horizontal cable centered vertically on `blocker`'s obstacle rect (y=36..180 → center y=108)
+      {
+        id: 'h-main', source: { x: 0, y: 108 }, target: { x: 520, y: 108 },
+        sourceNodeId: 'hs', targetNodeId: 'ht', sourceSide: 'east' as const, targetSide: 'west' as const,
+      },
+    ];
+    const routes = routeEdges(edges, [blocker]);
+    const main = routes.find(route => route.id === 'h-main')!;
+    expect(main.crossings).toEqual([]);
+    expect(main.points.some(point => point.y <= topDetourY)).toBe(true);
+    expect(validateRoutingResult(edges, [blocker], routes)).toEqual([]);
+  });
+
+  it('ignores distant staggered obstacles when measuring local corridor capacity', () => {
+    const left: Node = { id: 'corridor-left', label: 'Left', category: 'Custom', headerColor: '#000', position: { x: 0, y: 0 }, ports: [] };
+    const right: Node = { id: 'corridor-right', label: 'Right', category: 'Custom', headerColor: '#000', position: { x: 408, y: 0 }, ports: [] };
+    const distant: Node = { id: 'distant-stagger', label: 'Far', category: 'Custom', headerColor: '#000', position: { x: 296, y: 2000 }, ports: [] };
+    const edges = [0, 1, 2, 3].map(i => ({
+      id: `corr-${i}`, source: { x: 216, y: 48 + i * 24 }, target: { x: 408, y: 120 + i * 24 },
+      sourceNodeId: left.id, targetNodeId: right.id, sourceSide: 'east' as const, targetSide: 'west' as const,
+    }));
+    const withoutDistant = routeEdges(edges, [left, right]);
+    const withDistant = routeEdges(edges, [left, right, distant]);
+    expect(validateRoutingResult(edges, [left, right, distant], withDistant)).toEqual([]);
+    // All four cables should still fit inside the corridor between x=216 and x=408 without detouring around the devices.
+    for (const route of withDistant) {
+      expect(route.points.every(point => point.y >= 24 && point.y <= 240)).toBe(true);
+    }
+    expect(withDistant.map(r => r.points.length)).toEqual(withoutDistant.map(r => r.points.length));
+  });
 });
